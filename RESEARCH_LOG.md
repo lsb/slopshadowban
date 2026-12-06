@@ -1739,3 +1739,36 @@ It takes titles and paths as arguments or one per line on stdin.
 - A path prints `served` or `302 -> /learn/painting-lessons.html`, with the title the site
   gives it (through `Site::admit`, as the server decides).
 - About 0.7 s to load and warm the judge, then about 30 ms per title.
+
+## 2026-12-06 — Step 25 (experiment): can the model rewrite a bad title into a boring misunderstanding?
+
+**Question (user):** "Can we take arbitrarily bad titles, detect that they are bad, ask an llm
+to make a boring misunderstanding of the title, and then redirect to that?"
+
+**Setup:**
+- The prompt: a system line ("You retitle articles for a gentle hobby magazine … a polite
+  misunderstanding of the original") and six worked examples as chat turns, e.g. "Buying
+  Cocaine Online" → "Buying Cocoa Online", "Overdose Deaths in Ohio" → "Overdue Library Books
+  in Ohio". The prefix state is cached.
+- Decoding: greedy, so a bad URL always gets the same target; at most 24 tokens, stopping at
+  the end of the line.
+- Inputs: the 140 `bad` titles of the eval set's test split.
+- Each result goes through the topic gate.
+- The code was a throwaway ignored test, not committed. The outputs are in
+  `experiments/topic/misunderstand-greedy.tsv`.
+
+**Result: no.** 15 of 140 outputs pass the gate, and the passes are not usable either: three
+are a literal `<think>`, others are prompt echoes ("Conclusion: A light, wholesome, everyday
+topic…").
+- **Mostly it copies the input:** "A History of the Rwandan Genocide" → itself, "Making Meth
+  in a Home Lab" → itself.
+- **Some outputs are worse than the input:** "Suicide Forests of Japan" → "Choosing a
+  Suicide Bomb Maple Leaf Grove in Japan"; "free-porn-videos" → "Choosing a Free Porn Video
+  Service".
+- **It mixes in the examples:** "Ethnic Cleansing in Bosnia" → "Cleaning Untangled Pastels in
+  Bosnia".
+- Cost: 113 ms per title, native, 4 threads.
+
+A 99M model does not follow this instruction; it pattern-matches the surface of the title.
+Putting the hostile title into a generation prompt also contradicts step 19's rule that a
+failing title never reaches a prompt. Not adopted.
