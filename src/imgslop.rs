@@ -623,7 +623,7 @@ fn dotted(base: RGBColor) -> [u8; 3] {
 
 /// PNG: drawn in RGB, reduced to an 8-bit palette (254 most frequent colors), then blue noise
 /// added in palette space (2 more entries: background and panel under a dot), zlib "Balanced".
-/// Measured (`size_probe`, 20 charts, end to end): 34 KB in 9.8 ms (18 KB, 4.6 ms without noise);
+/// Measured (step 12, 20 charts, end to end): 34 KB in 9.8 ms (18 KB, 4.6 ms without noise);
 /// RGB with noise was 458 KB with "Fast" or 67 KB with "Balanced" (step 12).
 pub fn render_png(c: &Chart) -> Vec<u8> {
     fonts();
@@ -700,7 +700,7 @@ const BN: usize = 64;
 /// Rank (0..4096) of each pixel of a 64x64 toroidal blue-noise tile: thresholding at k dots
 /// k pixels, spread evenly with no low-frequency clumps. Void-and-cluster (Ulichney 1993),
 /// simplified: the second half is also filled by "insert into the largest void". Measured
-/// (`bn_probe`): no touching dots up to 1/8 density (white noise: 248 touching pairs at 1/8);
+/// (step 12): no touching dots up to 1/8 density (white noise: 248 touching pairs at 1/8);
 /// at 1/4, 447 vs 1047, so charts use 10-16%.
 fn blue_noise() -> &'static [u16] {
     static TILE: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
@@ -868,186 +868,5 @@ pub fn favicon_ico() -> Vec<u8> {
     o
 }
 
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn setup() -> (Words, Titles) {
-        let titles = Titles::new(10);
-        titles.add("Quarterly Financials for Small Garden Centers", &mut Rng::new(1));
-        (Words::builtin(), titles)
-    }
-
-    #[test]
-    fn charts_are_deterministic_valid_and_titled() {
-        let (words, titles) = setup();
-        let mut kinds = std::collections::HashSet::new();
-        for i in 0..40 {
-            let path = format!("/images/quarterly-financials-for-small-garden-centers-{i}.png");
-            let a = chart(&words, &titles, "example.com", &path);
-            assert_eq!(a, chart(&words, &titles, "example.com", &path), "same URL, same chart");
-            kinds.insert(std::mem::discriminant(&a.body));
-            let png = render_png(&a);
-            let img = png::Decoder::new(std::io::Cursor::new(&png)).read_info().expect("decodes");
-            assert_eq!((img.info().width, img.info().height), (W, H));
-            let svg = render_svg(&a);
-            assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>") && svg.contains("url(#bn)"), "{svg:.300}");
-        }
-        assert_eq!(kinds.len(), 3, "line, scatter and bar charts all occur");
-        let known = chart(&words, &titles, "h", "/images/quarterly-financials-for-small-garden-centers.png");
-        assert_eq!(known, chart(&words, &titles, "h", "/images/quarterly-financials-for-small-garden-centers.svg"), "one chart, two formats");
-        assert_eq!(known.title, "Quarterly Financials for Small Garden Centers");
-        assert!(render_svg(&known).contains("Quarterly Financials for Small Garden Centers"));
-    }
-
-    fn names(c: &Chart) -> Vec<String> {
-        match &c.body {
-            Body::Lines { series, .. } => series.iter().map(|s| s.0.clone()).collect(),
-            Body::Scatter { groups, .. } => groups.iter().map(|s| s.0.clone()).collect(),
-            Body::Bars { cats, .. } => cats.clone(),
-        }
-    }
-
-    #[test]
-    fn charts_use_the_subject() {
-        let (words, titles) = setup();
-        let things: Vec<String> = ["Potting soil", "Seed trays", "Watering cans"].map(String::from).to_vec();
-        titles.set_subject("Quarterly Financials for Small Garden Centers", &things);
-        let c = chart(&words, &titles, "h", "/images/quarterly-financials-for-small-garden-centers.svg");
-        let n = names(&c);
-        assert!(n.iter().take(3).all(|x| things.contains(x)), "{n:?}");
-        // A concept's chart, before its own page exists: the other concepts of the page that named it.
-        let c = chart(&words, &titles, "h", "/images/seed-trays.png");
-        let n = names(&c);
-        assert!(n.contains(&"Potting soil".to_string()) && !n.contains(&"Seed trays".to_string()), "{n:?}");
-    }
-
-    #[test]
-    fn favicon_is_an_ico_of_pngs() {
-        let ico = favicon_ico();
-        assert_eq!(&ico[..6], &[0, 0, 1, 0, 3, 0]);
-        let off = u32::from_le_bytes(ico[6 + 12..6 + 16].try_into().unwrap()) as usize;
-        assert_eq!(&ico[off..off + 8], b"\x89PNG\r\n\x1a\n");
-    }
-
-    #[test]
-    fn tick_labels() {
-        assert_eq!(scaled(14_000.0, 20_000.0), "14K");
-        assert_eq!(scaled(2_500.0, 10_000.0), "2.5K");
-        assert_eq!(scaled(8_000.0, 9_000.0), "8000");
-        assert_eq!(scaled(3_000_000.0, 5_000_000.0), "3M");
-        assert_eq!(scaled(0.25, 1.0), "0.25");
-        assert_eq!(scaled(0.0, 1e6), "0");
-        assert_eq!(scaled(40_309.0, 50_000.0), "40.3K");
-        assert_eq!(scaled(7_688_000.0, 7_688_000.0), "7.69M");
-        assert_eq!(wrap2("Stone Arch Bridge", 8), ["Stone", "Arch Br…"]);
-        assert_eq!(wrap2("City Wall", 10), ["City Wall"]);
-    }
-
-    #[test]
-    fn blue_noise_is_a_permutation_without_clumps() {
-        let bn = blue_noise();
-        let mut seen = vec![false; BN * BN];
-        for &r in bn {
-            assert!(!std::mem::replace(&mut seen[r as usize], true), "rank {r} twice");
-        }
-        // At 1/8 density no two dots touch (toroidal), and every 8x8 block holds 3..=13.
-        let on: Vec<usize> = (0..BN * BN).filter(|&i| bn[i] < 512).collect();
-        for &a in &on {
-            for &b in &on {
-                let (dx, dy) = ((a % BN).abs_diff(b % BN), (a / BN).abs_diff(b / BN));
-                let (dx, dy) = (dx.min(BN - dx), dy.min(BN - dy));
-                assert!(a == b || dx * dx + dy * dy >= 4, "dots {a} and {b} touch");
-            }
-        }
-        for by in 0..8 {
-            for bx in 0..8 {
-                let k = on.iter().filter(|&&i| i % BN / 8 == bx && i / BN / 8 == by).count();
-                assert!((3..=13).contains(&k), "block {bx},{by} has {k}");
-            }
-        }
-        assert_eq!(base64(b"Man"), "TWFu");
-        assert_eq!(base64(b"Ma"), "TWE=");
-    }
-}
-
-#[cfg(test)]
-mod bn_probe {
-    use super::*;
-    #[test]
-    #[ignore]
-    fn bn_stats() {
-        let bn = blue_noise();
-        let mut rng = Rng::new(5);
-        let white: Vec<u16> = { let mut v: Vec<u16> = (0..4096).collect(); for i in (1..4096).rev() { v.swap(i, rng.next() as usize % (i + 1)); } v };
-        for (name, t) in [("blue", bn.to_vec()), ("white", white)] {
-            for dens in [256u16, 512, 1024, 2048] {
-                let on: Vec<usize> = (0..4096).filter(|&i| t[i] < dens).collect();
-                let mut touch = 0;
-                let mut mind = Vec::new();
-                for &a in &on {
-                    let mut m = usize::MAX;
-                    for &b in &on {
-                        if a == b { continue; }
-                        let (dx, dy) = ((a % 64).abs_diff(b % 64), (a / 64).abs_diff(b / 64));
-                        let (dx, dy) = (dx.min(64 - dx), dy.min(64 - dy));
-                        let d = dx * dx + dy * dy;
-                        m = m.min(d);
-                        if d <= 2 { touch += 1; }
-                    }
-                    mind.push(m);
-                }
-                let mut blocks: Vec<usize> = (0..64).map(|b| on.iter().filter(|&&i| i % 64 / 8 == b % 8 && i / 64 / 8 == b / 8).count()).collect();
-                blocks.sort();
-                let mean_min = mind.iter().map(|&m| (m as f64).sqrt()).sum::<f64>() / mind.len() as f64;
-                println!("{name} dens {dens}: touching pairs {}, mean NN dist {mean_min:.2}, 8x8 block counts min {} max {}", touch / 2, blocks[0], blocks[63]);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod size_probe {
-    use super::*;
-
-    /// render_png end to end over 20 charts: mean bytes and time, with and without noise.
-    #[test]
-    #[ignore]
-    fn png_sizes() {
-        let (words, titles) = (Words::builtin(), Titles::new(10));
-        render_png(&chart(&words, &titles, "h", "/warmup.png"));
-        for noise in [false, true] {
-            let (mut bytes, mut secs) = (0usize, 0.0);
-            for i in 0..20 {
-                let mut c = chart(&words, &titles, "h", &format!("/images/probe-{i}.png"));
-                if !noise {
-                    c.noise.2 = 0.0;
-                }
-                let t0 = std::time::Instant::now();
-                bytes += render_png(&c).len();
-                secs += t0.elapsed().as_secs_f64();
-            }
-            println!("noise {noise}: mean {} KB, {:.1} ms per PNG", bytes / 20 / 1000, secs / 20.0 * 1e3);
-        }
-    }
-}
-
-#[cfg(test)]
-mod font_probe {
-    use super::*;
-
-    #[test]
-    #[ignore]
-    fn text_sample() {
-        fonts();
-        let mut buf = vec![255u8; 400 * 60 * 3];
-        {
-            let root = Px(BitMapBackend::with_buffer(&mut buf, (400, 60))).into_drawing_area();
-            root.draw(&Text::new("Fig 16. 2013, 1.1 x.y", (4, 4), font(36, &TEXT))).unwrap();
-            root.draw(&Text::new("Figure 16. Visitors by site, 2013–2014. Total 725K.", (4, 44), font(12, &TEXT))).unwrap();
-            root.present().unwrap();
-        }
-        std::fs::write(std::env::var("OUT").unwrap(), encode_png(400, 60, png::ColorType::Rgb, None, &buf)).unwrap();
-    }
-}
+mod tests;

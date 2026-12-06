@@ -260,7 +260,7 @@ formats apart; the KL/NLL table can.
 - Quantizer tries the nearest scale code and its two neighbours per block, keeps least SSE.
 - Tests: E3M3/UE4M4 code tables, pack/unpack round trip, NEON == generic.
 
-### Measured: per-matrix reconstruction error (`cargo test --release --lib probe -- --ignored --nocapture`)
+### Measured: per-matrix reconstruction error (`linear::probe::per_tensor`, an ignored test; deleted in step 13, code in commit 37c2663)
 Relative RMS error, every quantized matrix of KLM-1.6-Chat: f8b32 ≈ 0.024, FP8 b32 with 8-bit
 (UE4M4×row) scales ≈ 0.026, **f7 ≈ 0.019 (lowest in every matrix)**. Worst row is never much
 worse than the average. Max/median block(32) scale within a row ≤ 6.3. **There are zero all-zero
@@ -758,11 +758,11 @@ left bearing and with each glyph's vertical offset truncated separately, so at 1
 rendered as "2 01 3" and periods floated ("Figure 1 6·"); SVG text was fine. Fix without
 forking: `Px`, a wrapper around `BitMapBackend` that passes everything through except text,
 which it lays out with ab_glyph (bearings, kerning) and rounds once per pixel. Checked by eye at
-36 px and 12 px (`font_probe`).
+36 px and 12 px (a text-sample probe).
 
 ### Blue noise
 A 64×64 toroidal tile from void-and-cluster (Ulichney), simplified (the upper half also filled
-by "largest void"), made once (~20 ms, the first image's extra time). Measured (`bn_probe`):
+by "largest void"), made once (~20 ms, the first image's extra time). Measured (a spacing probe):
 
 | density | touching dot pairs, blue (σ=1.9 → σ=1.5) | white noise | 8×8 block counts, blue / white |
 |---|---|---|---|
@@ -775,7 +775,7 @@ Dots are a dark blue at 11% over the background and the plot panel only; the til
 density come from the URL. PNG: applied in palette space (two extra entries); SVG: a `<pattern>`
 of the tile (base64 PNG) laid over the background and panel rectangles.
 
-### PNG size and speed (`size_probe`, 20 charts, M5 Max)
+### PNG size and speed (a size probe, 20 charts, M5 Max)
 | encoding | KB | ms (draw + encode) |
 |---|---|---|
 | RGB, zlib "Fast", no noise | 62 | — (encode 0.8) |
@@ -795,3 +795,18 @@ a trailing-zero trim bug caught by the test), blue-noise permutation and spacing
 step 11 (same seeds): article tokens identical on all 6 pages; link counts +8/+1/−1/+4/+1/+2
 (the figures draw from the page RNG before the link lists); JSON documents differ (they now
 contain image links: 13 in one `/data/…json`).
+
+---
+
+## 2026-12-06 — Step 13: Tests out of the library files; one-off probes deleted
+
+- Each module's unit tests moved from inline `#[cfg(test)] mod tests { … }` blocks to
+  `src/<module>/tests.rs` (declared by `#[cfg(test)] mod tests;` at the end of the module, so
+  they still reach private functions). `htmlslop.rs` had two test modules, one in the middle
+  of the file between library code; they are one file now.
+- Deleted the ignored "probe" tests, one-off measurements whose results are in this log:
+  `linear::probe::per_tensor` (step 4, per-matrix quantization error), `imgslop::bn_probe`,
+  `size_probe`, `font_probe` (step 12: blue-noise spacing, PNG size/time, a text sample). All
+  four are in commit 37c2663.
+- Check: same 21 tests pass (0 ignored now), release build without warnings.
+
