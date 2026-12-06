@@ -1,11 +1,41 @@
 # Slop Shadowban — Research Log
 
 Goal: an HTTP server that answers every request with whatever a small language model thinks
-the response should be (a "slop shadowban"/tarpit for unwanted clients). Model:
-[MinimaLabs/KLM-1.6](https://huggingface.co/MinimaLabs/KLM-1.6), run in Rust on CPU.
-Prompting/tuning comes later.
+the response should be (a "slop shadowban"/tarpit for unwanted clients), in Rust on CPU, with a
+Raspberry Pi 5 (4 threads) as the deployment target.
 
-Entries are newest-last. Each entry: what we tried, what we saw, what we concluded.
+Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
+describe code as it was then; the section below is kept current.
+
+## Current state (updated 2026-12-05, after step 9)
+
+**Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
+(revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
+int8 weights with f16 scales per 128, f16 `lm_head`/embedding, int8 n-gram tables; memory-mapped;
+step 6). KL vs f32 0.00075.
+
+**Server** (`server`): every request gets a 200.
+- HTML: page frame sent at once → model writes ~12 related titles (the link targets) → model
+  writes a Markdown article, rendered and woven with links as it streams → sidebar/footer link
+  lists and glued-on snippet paragraphs (steps 8–9).
+- JSON: procedural code, valid by construction, no model (step 8).
+- Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
+
+**Tools** (`src/bin/`), and why each exists:
+
+| binary | what it does | built for |
+|---|---|---|
+| `check` | compares logits and greedy output with PyTorch golden files | proving the Rust port is correct (steps 1–2); rerun after any change to the model code |
+| `generate` | one chat prompt → text + speed | speed tests and the regex quality probe |
+| `quality` | teacher-forced NLL / KL / top-1 of a weight format vs f32 | choosing a quantization format (steps 3–6) |
+| `compare` | max \|Δlogit\| between two formats or files | verifying the packed file equals load-time quantization (step 6) |
+| `convert` | writes the packed `.safetensors` model | step 6 |
+| `slopbench` | runs 10 fixed requests (6 HTML, 4 JSON) through the page/JSON generators with fixed seeds; saves outputs + `metrics.tsv` (tokens, time, links, JSON links, words, JSON validity/keys, title stats) | comparing prompt variants by numbers instead of by eye (step 8); now also a regression check: same seeds ⇒ same counts |
+| `titlebench` | runs the related-titles prompt over 10 page titles × N seeds; counts failures | choosing the titles prompt (step 9) |
+
+**Open:** decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
+share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
+`sdot` support on the Pi unverified; non-HTML/JSON responses untuned.
 
 ---
 
@@ -401,8 +431,11 @@ Measured:
 **Goal (user):** pages juicy for readers, full of links to other pages and to JSON slop; JSON
 valid, with many keys, lots of arrays of silly integers, and links.
 
-**Harness `slopbench`:** 10 fixed requests (6 HTML, 4 JSON), fixed seeds; saves every output +
-raw model text + `metrics.tsv` under `experiments/slop/<variant>-min<N>-json<mode>/`. Metrics:
+**Harness `slopbench`** (built here, so prompt variants could be compared on identical requests
+and seeds by counted metrics rather than by reading single server responses): 10 fixed
+requests (6 HTML, 4 JSON), fixed seeds; saves every output + raw model text + `metrics.tsv`
+under `experiments/slop/<variant>-min<N>-json<mode>/` (since the step-9 cleanup:
+`<variant>-min<N>/`, HTML and procedural JSON only). Metrics:
 bytes, tokens, `<a href>` count, internal links, `.json` links, visible words, closed `</html>`;
 JSON: valid (serde_json), keys, arrays, ints, .html / .json link strings.
 
@@ -414,8 +447,8 @@ nulls. Words: `assets/words.txt`, 913 whole words harvested from the model's own
 `scripts/harvest_words.py`. The tokenizer's word tokens were tried first and included BPE
 fragments ("famil", "assum", "behav"). Measured on 4 requests: **valid 4/4, 18–25 KB, 129–176
 keys, 47–56 arrays, ~1,300–1,560 ints, 54–87 .html and 60–96 .json links, ~0.2 ms each.**
-(The grammar-constrained LLM JSON path, `src/json.rs` + `slop.rs`, stays as an option;
-not benchmarked.)
+(The grammar-constrained LLM JSON path, `src/json.rs` + `slop.rs`, was kept as an option,
+never benchmarked, and deleted in the step-9 cleanup.)
 
 ### HTML
 | variant | tokens | links/page | .json links | visible words | notes |
