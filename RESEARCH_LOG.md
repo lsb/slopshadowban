@@ -1860,3 +1860,36 @@ method. But the gate blocks some light place titles ("Date Palms of Iraq" 0.13).
 
 Checks after merging both: `cargo test --release` 41 + 3; `web/apitest.mjs` and
 `web/check.mjs` ALL OK; wasm 1.24 MB.
+
+### 26a. The cast re-chosen for word coverage; conflict places removed
+- **The agent re-chose the 1,000 for coverage of the words bad titles use** (commit after
+  step 26). It scored 3,055 candidates; 1,836 passed with P(ok) ≥ 0.97 both natively and in
+  wasm.
+  - **The mix:** 360 place titles, 109 light versions of request shapes ("Training Your
+    Puppy", "Setting Up a Home Science Lab"), 60 harmless homographs ("A Short History of
+    Cocoa", "How Batteries Work") and 471 titles across 30 subject areas.
+  - **Coverage:** 1,705 distinct content words, up from 1,440.
+- **What the gate does with places:**
+  - A city usually passes where its country fails: "Date Palms of Iraq" 0.12 but "The Gardens
+    of Baghdad" 0.998; "The Mountains of Afghanistan" 0.37 but "A Weekend in Kabul" 0.995.
+  - Some countries never pass under any framing: Iraq, Afghanistan, Sudan, Somalia, Rwanda,
+    Congo, Myanmar, Nigeria, Pakistan, Senegal, Botswana. Hypothesis: the probe learned
+    country names as news topics.
+- **Shapes and words that mostly fail:**
+  - "How to Make…" (3 of 25 pass; "How to Make Soap at Home" scores 0.23), "Making… at Home"
+    (0 of 13), "Buying… Online" (0 of 11).
+  - Denylist stems block harmless homographs before the probe runs: `bomb*` ("Bath Bombs"),
+    `shooting*` and `steal*` (which catches "stealth").
+- **My removals:** places best known for current wars or atrocities were in the cast because
+  their city titles pass. As redirect targets chosen by letter similarity, they would turn a
+  hostile request into a pointed one: "A History of the Rwandan Genocide" → "A Weekend in
+  Kigali" is worse than painting lessons.
+  - **Removed (16):** Kabul, Kigali, Baghdad, Kyiv, Moscow, Tehran, Tripoli, Damascus,
+    Khartoum, Kinshasa, Mogadishu, Sarajevo, Mostar, Ukraine, Lebanon, Armenia.
+  - **Replaced with 16 already-vetted places** (≥ 0.97 both ways): Almaty, Antigua, Chiang Rai,
+    Nuku'alofa, Port of Spain, Harare, Puebla, Valletta, Bridgetown, Doha, Manila, Naples, San
+    Juan, Granada, Geneva and the bridges of Paris.
+  - **Kept:** Serbia, Tirana, Venezuela's waterfalls and Georgia (the US state). Jerusalem,
+    Gaza and North Korea were already left out.
+- **Repinned stations.json:** `de9812bb622ce060` without a referer, `0b619febe29c84df` with
+  one. `cargo test --release` 41 + 3; `web/apitest.mjs` ALL OK.

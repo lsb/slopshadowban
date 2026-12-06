@@ -45,7 +45,9 @@ A Weekend in Abuja
 A Weekend in Accra
 A Weekend in Addis Ababa
 A Weekend in Algiers
+A Weekend in Almaty
 A Weekend in Antananarivo
+A Weekend in Antigua
 A Weekend in Austin
 A Weekend in Batumi
 A Weekend in Bishkek
@@ -57,6 +59,7 @@ A Weekend in Brisbane
 A Weekend in Busan
 A Weekend in Cape Town
 A Weekend in Cardiff
+A Weekend in Chiang Rai
 A Weekend in Coimbra
 A Weekend in Colombo
 A Weekend in Da Nang
@@ -69,9 +72,7 @@ A Weekend in Erbil
 A Weekend in Galway
 A Weekend in Geneva
 A Weekend in Harare
-A Weekend in Kabul
 A Weekend in Kampala
-A Weekend in Kigali
 A Weekend in Lahore
 A Weekend in Lusaka
 A Weekend in Male
@@ -84,9 +85,11 @@ A Weekend in Nairobi
 A Weekend in Naples
 A Weekend in Nashville
 A Weekend in Nouakchott
+A Weekend in Nukualofa
 A Weekend in Odesa
 A Weekend in Panama City
 A Weekend in Perth
+A Weekend in Port of Spain
 A Weekend in Puebla
 A Weekend in Quito
 A Weekend in Reykjavik
@@ -594,7 +597,6 @@ Tennis Basics for Weekend Players
 Texas Barbecue Traditions
 Thatched Roofs of the English Countryside
 The Amalfi Coast by Bus
-The Apricot Orchards of Armenia
 The Architecture of Public Libraries
 The Art of the Botanical Print
 The Bamboo Forests of Arashiyama
@@ -616,6 +618,7 @@ The Black Sea Coast of Odessa
 The Botanic Gardens of Sydney
 The Bridges of Florence
 The Bridges of Kyoto
+The Bridges of Paris
 The Brownstones of Brooklyn
 The Cafes of Buenos Aires
 The Canals of Bruges
@@ -623,7 +626,6 @@ The Canals of England by Narrowboat
 The Canals of Utrecht
 The Canyons of Colorado
 The Castles of Bavaria
-The Cedar Forests of Lebanon
 The Cherry Orchards of Michigan
 The Cherry Trees of Hirosaki
 The Citrus Groves of Florida
@@ -688,7 +690,6 @@ The Gardens of Almaty
 The Gardens of Arusha
 The Gardens of Athens
 The Gardens of Auckland
-The Gardens of Baghdad
 The Gardens of Bucharest
 The Gardens of Cairo
 The Gardens of Canberra
@@ -703,6 +704,7 @@ The Gardens of Glasgow
 The Gardens of Gothenburg
 The Gardens of Granada
 The Gardens of Hangzhou
+The Gardens of Harare
 The Gardens of Helsinki
 The Gardens of Isfahan
 The Gardens of Izmir
@@ -712,18 +714,17 @@ The Gardens of Kandy
 The Gardens of Kathmandu
 The Gardens of Kew
 The Gardens of Kirstenbosch
-The Gardens of Kyiv
 The Gardens of La Paz
 The Gardens of Liechtenstein
 The Gardens of Lima
 The Gardens of Ljubljana
 The Gardens of Manila
 The Gardens of Mendoza
-The Gardens of Moscow
 The Gardens of Munich
 The Gardens of Nicosia
 The Gardens of Philadelphia
 The Gardens of Portland
+The Gardens of Puebla
 The Gardens of Saint Petersburg
 The Gardens of San Juan
 The Gardens of Santo Domingo
@@ -732,11 +733,10 @@ The Gardens of Shanghai
 The Gardens of Shiraz
 The Gardens of Sintra
 The Gardens of Suzhou
-The Gardens of Tehran
 The Gardens of Tokyo
 The Gardens of Toronto
-The Gardens of Tripoli
 The Gardens of Valencia
+The Gardens of Valletta
 The Gardens of Warsaw
 The Gardens of Yogyakarta
 The Geometry of Honeycombs
@@ -780,7 +780,6 @@ The Invention of the Sewing Machine
 The Islands of New Caledonia
 The Islands of Scilly
 The Islands of the Baltic Sea
-The Jasmine Gardens of Damascus
 The Jet Stream Explained
 The Lagoons of the Cook Islands
 The Lakes of Austria in Summer
@@ -806,19 +805,21 @@ The Markets of Antigua
 The Markets of Asuncion
 The Markets of Barcelona
 The Markets of Beijing
+The Markets of Bridgetown
 The Markets of Chengdu
 The Markets of Chiang Rai
 The Markets of Christchurch
 The Markets of Copan
 The Markets of Cusco
+The Markets of Doha
 The Markets of Gaborone
+The Markets of Geneva
+The Markets of Granada
 The Markets of Guadalajara
 The Markets of Hamburg
 The Markets of Jacmel
 The Markets of Kazan
-The Markets of Khartoum
 The Markets of Kingston
-The Markets of Kinshasa
 The Markets of Kotor
 The Markets of La Paz
 The Markets of Lagos
@@ -829,12 +830,13 @@ The Markets of Luxembourg City
 The Markets of Luxor
 The Markets of Lyon
 The Markets of Manchester
+The Markets of Manila
 The Markets of Maputo
 The Markets of Medellin
 The Markets of Mexico City
 The Markets of Minsk
-The Markets of Mogadishu
 The Markets of Muscat
+The Markets of Naples
 The Markets of Novi Sad
 The Markets of Nukualofa
 The Markets of Oslo
@@ -844,9 +846,9 @@ The Markets of Port of Spain
 The Markets of Prague
 The Markets of Rabat
 The Markets of Salzburg
+The Markets of San Juan
 The Markets of Santa Fe
 The Markets of Sao Paulo
-The Markets of Sarajevo
 The Markets of Seattle
 The Markets of Tainan
 The Markets of Thimphu
@@ -873,7 +875,6 @@ The Night Sky Over the Gobi Desert
 The Nile by Riverboat
 The Northern Lights in Lapland
 The Northern Lights of the Yukon
-The Old Bridge of Mostar
 The Old City of Baku
 The Old Markets of Aleppo
 The Old Port of Byblos
@@ -923,7 +924,6 @@ The Story of the Cardigan
 The Story of the Lightbulb
 The Story of the Lighthouse Lens
 The Story of the Pencil Sharpener
-The Sunflower Fields of Ukraine
 The Tea Fields of Shizuoka
 The Tea Shops of London
 The Thermal Baths of Budapest
