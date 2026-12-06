@@ -1505,3 +1505,24 @@ the judge.
   a peaceful and calm home environment is essential…", "Logging into an API is a crucial
   step…".
 - Safari, static site: `/.env` shows "Creating a Calm Home Environment" with 92 links.
+
+## 2026-12-06 — Step 21: Every link has a tooltip
+
+**Why (user):** "let's make sure all our links have tooltips, for accessibility".
+
+**What:**
+- Every `<a>` the site makes now has a `title`: the kind of page it leads to and that page's
+  title. For example "Article: Tide Pools", "Dataset (JSON): Tide Retrieval Tools", "Chart:
+  Tide Pools", "Section: Garden", "Home page".
+- On the server this is `htmlslop::tip(url, label)`. It covers woven links (which had a bare
+  title before), the navbar, breadcrumbs, related articles, See also, datasets, the figures
+  and their captions, and the footer.
+- In the browser, `shell.js` has the same `tip` for its own links: the JSON view's linked
+  paths (titled with the path, since the view has only the path), and the image view's
+  caption and legend links. The image view's Back button is titled "Back to the previous page".
+
+**Checks:**
+- The frame test now asserts that every link on a composed page, including woven ones, has
+  a non-empty `title`. `cargo test --release`: 37 + 2 pass. `web/apitest.mjs`: ALL OK.
+- Safari, static site: no link without a title on a page (84 links), in a JSON view (156)
+  or in a chart view (5).

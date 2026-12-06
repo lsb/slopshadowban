@@ -149,7 +149,7 @@ impl<'a> LinkWeaver<'a> {
                 }
                 None => self.url_for(&w, json),
             };
-            out.push_str(&format!("<a href=\"{url}\" title=\"{}\">{w}</a>", esc(&t)));
+            out.push_str(&format!("<a href=\"{url}\"{}>{w}</a>", tip(&url, &esc(&t))));
             self.links += 1;
         } else {
             out.push_str(&w);
@@ -516,6 +516,24 @@ fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool) -> Vec<(String, Stri
     v
 }
 
+/// A link's tooltip, as a ` title="…"` attribute: what kind of page the link leads to (from
+/// its URL) and that page's title. `label` is already HTML-escaped. Every link on a page has
+/// one (accessibility; the user asked for tooltips on all links).
+pub fn tip(url: &str, label: &str) -> String {
+    let kind = if url == "/" {
+        return " title=\"Home page\"".to_string();
+    } else if url.ends_with('/') {
+        "Section"
+    } else if url.ends_with(".json") {
+        "Dataset (JSON)"
+    } else if [".png", ".svg"].iter().any(|e| url.ends_with(e)) {
+        "Chart"
+    } else {
+        "Article"
+    };
+    format!(" title=\"{kind}: {label}\"")
+}
+
 /// A small "JSON" label after a dataset link.
 const JSON_BADGE: &str = "<span class=\"badge rounded-pill text-bg-success\">JSON</span>";
 
@@ -531,7 +549,7 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{t} | {host}</title>\n<link rel=\"stylesheet\" href=\"{STYLESHEET}\">\n{LAYOUT_CSS}\n</head>\n<body class=\"bg-body-tertiary\">\n\
 <header class=\"navbar navbar-expand bg-dark shadow-sm\" data-bs-theme=\"dark\">\n<div class=\"container-xl flex-wrap\">\n\
-<a class=\"navbar-brand fw-semibold d-flex align-items-center gap-2\" href=\"/\"><img src=\"/apple-touch-icon.png\" alt=\"\" width=\"32\" height=\"32\" loading=\"lazy\" class=\"rounded\">{host}</a>\n\
+<a class=\"navbar-brand fw-semibold d-flex align-items-center gap-2\" href=\"/\" title=\"Home page\"><img src=\"/apple-touch-icon.png\" alt=\"\" width=\"32\" height=\"32\" loading=\"lazy\" class=\"rounded\">{host}</a>\n\
 <nav class=\"col-12 col-lg-auto overflow-x-auto\" aria-label=\"Site\"><ul class=\"navbar-nav text-nowrap\">\n"
     );
     // Site-wide navigation, sent before this page's own titles exist: short names the site
@@ -548,7 +566,7 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
             None => break,
         }
     }
-    let item = |url: &str, label: &str| format!("<li class=\"nav-item\"><a class=\"nav-link\" href=\"{url}\">{label}</a></li>\n");
+    let item = |url: &str, label: &str| format!("<li class=\"nav-item\"><a class=\"nav-link\" href=\"{url}\"{}>{label}</a></li>\n", tip(url, label));
     if nav.len() < 7 {
         for sec in SECTIONS.iter().take(7) {
             out.push_str(&item(&format!("/{sec}/"), &unslug(sec)));
@@ -561,7 +579,7 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
         }
     }
     out.push_str(
-        "</ul></nav>\n</div>\n</header>\n<main class=\"container-xl py-4\">\n<nav aria-label=\"breadcrumb\"><ol class=\"breadcrumb\">\n<li class=\"breadcrumb-item\"><a href=\"/\">Home</a></li>\n",
+        "</ul></nav>\n</div>\n</header>\n<main class=\"container-xl py-4\">\n<nav aria-label=\"breadcrumb\"><ol class=\"breadcrumb\">\n<li class=\"breadcrumb-item\"><a href=\"/\" title=\"Home page\">Home</a></li>\n",
     );
     let segs: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
     let mut acc = String::new();
@@ -569,7 +587,8 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
         acc.push('/');
         acc.push_str(s);
         if i + 1 < segs.len() {
-            out.push_str(&format!("<li class=\"breadcrumb-item\"><a href=\"{acc}/\">{}</a></li>\n", title_from_path(&format!("/{s}"))));
+            let label = esc(&title_from_path(&format!("/{s}")));
+            out.push_str(&format!("<li class=\"breadcrumb-item\"><a href=\"{acc}/\"{}>{label}</a></li>\n", tip(&format!("{acc}/"), &label)));
             weaver.links += 1;
         }
     }
@@ -606,10 +625,10 @@ fn card(out: &mut String, heading: &str) {
 
 /// One related article in the sidebar's first card, sent as soon as the model has written it.
 pub fn related_item(title: &str) -> String {
+    let (url, label) = (html_url(title), esc(title));
     format!(
-        "<li class=\"list-group-item\"><a class=\"link-underline link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{}\">{}</a></li>\n",
-        html_url(title),
-        esc(title)
+        "<li class=\"list-group-item\"><a class=\"link-underline link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{url}\"{}>{label}</a></li>\n",
+        tip(&url, &label)
     )
 }
 
@@ -618,10 +637,10 @@ pub const SIDE_SEE_ALSO: &str = "</ol>\n</section>\n<section class=\"card shadow
 
 /// One concept in "See also", sent as soon as the model has named it.
 pub fn concept_item(concept: &str) -> String {
+    let (url, label) = (html_url(concept), esc(concept));
     format!(
-        "<li class=\"list-inline-item mb-2\"><a class=\"btn btn-sm btn-outline-primary rounded-pill\" href=\"{}\">{}</a></li>\n",
-        html_url(concept),
-        esc(concept)
+        "<li class=\"list-inline-item mb-2\"><a class=\"btn btn-sm btn-outline-primary rounded-pill\" href=\"{url}\"{}>{label}</a></li>\n",
+        tip(&url, &label)
     )
 }
 
@@ -632,7 +651,8 @@ pub fn frame_side_end(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng
     out.push_str("<div class=\"list-group list-group-flush\">\n");
     for (url, label) in link_list(weaver, 5, true) {
         out.push_str(&format!(
-            "<a class=\"list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2\" href=\"{url}\">{label} {JSON_BADGE}</a>\n"
+            "<a class=\"list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2\" href=\"{url}\"{}>{label} {JSON_BADGE}</a>\n",
+            tip(&url, &label)
         ));
     }
     out.push_str("</div>\n</section>\n");
@@ -665,11 +685,12 @@ pub fn frame_tail(weaver: &mut LinkWeaver, rng: &mut Rng, host: &str) -> String 
         let src = image_url(&t, rng.chance(0.3));
         weaver.links += 1 + link.is_some() as usize; // the chart opens the image; a concept's caption links its page
         let caption = match link {
-            Some(u) => format!("<a href=\"{u}\">{}</a>", esc(&t)),
+            Some(u) => format!("<a href=\"{u}\"{}>{}</a>", tip(&u, &esc(&t)), esc(&t)),
             None => esc(&t),
         };
         out.push_str(&format!(
-            "<figure class=\"figure d-block my-4\">\n<a href=\"{src}\"><img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\" class=\"figure-img img-fluid rounded border\"></a>\n<figcaption class=\"figure-caption\">Figure {}. {caption}</figcaption>\n</figure>\n",
+            "<figure class=\"figure d-block my-4\">\n<a href=\"{src}\"{}><img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\" class=\"figure-img img-fluid rounded border\"></a>\n<figcaption class=\"figure-caption\">Figure {}. {caption}</figcaption>\n</figure>\n",
+            tip(&src, &esc(&t)),
             esc(&t),
             crate::imgslop::W,
             crate::imgslop::H,
@@ -683,7 +704,8 @@ pub fn frame_tail(weaver: &mut LinkWeaver, rng: &mut Rng, host: &str) -> String 
         for (url, label) in link_list(weaver, 6, json) {
             let badge = if json { format!(" {JSON_BADGE}") } else { String::new() };
             out.push_str(&format!(
-                "<li class=\"mb-2\"><a class=\"link-secondary link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{url}\">{label}</a>{badge}</li>\n"
+                "<li class=\"mb-2\"><a class=\"link-secondary link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{url}\"{}>{label}</a>{badge}</li>\n",
+                tip(&url, &label)
             ));
         }
         out.push_str("</ul></section>\n");

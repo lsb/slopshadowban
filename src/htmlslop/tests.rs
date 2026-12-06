@@ -10,7 +10,7 @@ fn weaves_links_outside_tags_only() {
     out += &w.push("><h2>Gammas</h2>");
     assert!(out.contains("<title>Some Title</title>"), "{out}");
     assert!(out.contains("<a href=\"/x\">existing link</a>"), "{out}");
-    assert!(out.contains("href=\"/") && out.contains("title=\"Hello Wonderful Alphas\">Hello</a>"), "{out}");
+    assert!(out.contains("href=\"/") && out.contains("title=\"Article: Hello Wonderful Alphas\">Hello</a>"), "{out}");
     assert!(out.contains(">Hello</a>") && out.contains(">wonderful</a>") && out.contains(">world</a>"), "{out}");
     assert!(out.contains(">betas</a></p><h2><a href") && out.contains(">Gammas</a></h2>"), "{out}");
     assert_eq!(link_list(&mut w, 8, false).len(), 3, "lists hold distinct titles");
@@ -22,8 +22,8 @@ fn weaves_links_outside_tags_only() {
     w2.concept_share = 1.0;
     w2.json_share = 0.0;
     let o = w2.push("<p>Bakers in Paris value fermentation.</p>");
-    assert!(o.contains("title=\"Paris\">Paris</a>"), "{o}");
-    assert!(!o.contains("title=\"Bakers\""), "sentence-initial capital is not a proper noun: {o}");
+    assert!(o.contains("title=\"Article: Paris\">Paris</a>"), "{o}");
+    assert!(!o.contains("title=\"Article: Bakers\""), "sentence-initial capital is not a proper noun: {o}");
     assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How to Train");
     assert_eq!(title_from_path("/"), "Home");
 }
@@ -68,7 +68,7 @@ fn frame_links_the_stylesheet_and_is_balanced() {
     let mut w = LinkWeaver::new(&titles, "h", "/a/b.html", 0.0);
     let head = frame_head(&mut w, "example.com", "/a/b.html", "B");
     assert!(head.contains(&format!("<link rel=\"stylesheet\" href=\"{STYLESHEET}\">")), "{head}");
-    assert!(head.contains("<li class=\"breadcrumb-item\"><a href=\"/a/\">A</a></li>") && head.contains("aria-current=\"page\">B</li>"), "{head}");
+    assert!(head.contains("<li class=\"breadcrumb-item\"><a href=\"/a/\" title=\"Section: A\">A</a></li>") && head.contains("aria-current=\"page\">B</li>"), "{head}");
     assert_eq!(w.links, 8, "7 nav links + 1 breadcrumb");
     w.concepts = vec!["Rome".into(), "Tiber".into()];
     w.related = vec!["Roman Roads".into()];
@@ -79,7 +79,15 @@ fn frame_links_the_stylesheet_and_is_balanced() {
     let tail = frame_tail(&mut w, &mut Rng::new(1), "example.com");
     assert!(tail.ends_with("</html>\n"), "{tail}");
     assert_eq!(tail.matches("<figure").count(), 2);
-    let page = head + &side + &tail;
+    let mut woven = LinkWeaver::new(&titles, "h", "/a/b.html", 1.0);
+    let woven = woven.push("<p>Several wonderful gardens flourish beside quiet rivers.</p>");
+    assert!(woven.contains("<a "), "{woven}");
+    let page = head + &side + &tail + &woven;
+    // Every link has a tooltip (accessibility).
+    for a in page.split("<a ").skip(1) {
+        let tag = &a[..a.find('>').unwrap()];
+        assert!(tag.contains(" title=\"") && !tag.contains("title=\"\""), "<a {tag}>");
+    }
     for tag in ["div", "section", "ul", "ol", "aside", "main", "footer", "figure", "nav", "header", "article"] {
         assert_eq!(page.matches(&format!("<{tag} ")).count() + page.matches(&format!("<{tag}>")).count(), page.matches(&format!("</{tag}>")).count(), "<{tag}> balanced");
     }

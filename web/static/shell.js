@@ -134,21 +134,32 @@ function imagePage(path, info) {
   const back = info?.page ?? "/";
   let html = `<!doctype html><title>${esc(info ? `Chart: ${info.title}` : path)}</title><body class="bg-body-tertiary">` +
     `<nav class="navbar bg-dark shadow-sm" data-bs-theme="dark"><div class="container-xl gap-3 flex-nowrap">` +
-    `<a class="btn btn-sm btn-outline-light text-nowrap" href="${back}" data-back>&larr; Back</a>` +
+    `<a class="btn btn-sm btn-outline-light text-nowrap" href="${back}" title="Back to the previous page" data-back>&larr; Back</a>` +
     `<span class="navbar-text font-monospace small text-truncate">${esc(path)}</span></div></nav>` +
     `<main class="container-xl py-4"><figure class="figure d-block text-center mb-4">` +
     `<img alt="${esc(info ? `Chart: ${info.title}` : path)}" class="figure-img img-fluid rounded border shadow-sm bg-body">`;
   if (info) {
-    html += `<figcaption class="figure-caption">${esc(info.caption)} From <a href="${info.page}">${esc(info.title)}</a>.</figcaption>`;
+    html += `<figcaption class="figure-caption">${esc(info.caption)} From <a href="${info.page}"${tip(info.page, esc(info.title))}>${esc(info.title)}</a>.</figcaption>`;
   }
   html += `</figure>`;
   if (info?.names.length) {
     html += `<section class="card shadow-sm col-lg-8 mx-auto"><h2 class="card-header h6 text-uppercase py-3">In this chart</h2>` +
       `<div class="card-body"><ul class="list-inline mb-0">` +
-      info.names.map((n) => `<li class="list-inline-item mb-2"><a class="btn btn-sm btn-outline-primary rounded-pill" href="${n.url}">${esc(n.name)}</a></li>`).join("") +
+      info.names.map((n) => `<li class="list-inline-item mb-2"><a class="btn btn-sm btn-outline-primary rounded-pill" href="${n.url}"${tip(n.url, esc(n.name))}>${esc(n.name)}</a></li>`).join("") +
       `</ul></div></section>`;
   }
   return html + `</main>`;
+}
+
+/**
+ * A link's tooltip attribute, like `htmlslop::tip` on the server's pages: the kind of page the
+ * link leads to and its title (`label`, already escaped).
+ */
+function tip(url, label) {
+  if (url === "/") return ` title="Home page"`;
+  const kind = url.endsWith("/") ? "Section" : url.endsWith(".json") ? "Dataset (JSON)"
+    : /\.(png|svg)$/.test(url) ? "Chart" : "Article";
+  return ` title="${kind}: ${label}"`;
 }
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -187,7 +198,7 @@ function show(path) {
       if (kind.startsWith("application/json")) {
         const text = new TextDecoder().decode(m.bytes);
         // The document's own text; quoted site paths become links.
-        const linked = esc(text).replace(/&quot;(\/[A-Za-z0-9\/_.-]*)&quot;/g, (_, p) => `&quot;<a href="${p}">${p}</a>&quot;`);
+        const linked = esc(text).replace(/&quot;(\/[A-Za-z0-9\/_.-]*)&quot;/g, (_, p) => `&quot;<a href="${p}"${tip(p, p)}>${p}</a>&quot;`);
         doc.write(`${textPage(path)}${linked}</pre>`);
       } else {
         // An image on its own: a bar with Back, the chart, what it's from, and its legend
