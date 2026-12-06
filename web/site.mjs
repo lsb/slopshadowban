@@ -5,14 +5,16 @@
 //                            with the logo (drawn by the wasm build) inline as data: URIs
 //   _app/<version>/shell.js, worker.js, pkg/   the app, in a directory named by the hash of its
 //                            files (a cache can never mix an old slopweb.js with a new wasm)
-//   .nojekyll                GitHub Pages (branch deploys) would otherwise drop `_app/`
+//   _app/css/bootstrap-<version>.<hash>.min.css   the pages' stylesheet (assets/bootstrap/,
+//                            stock), at the path the pages link (htmlslop::STYLESHEET)
+//   .nojekyll              GitHub Pages (branch deploys) would otherwise drop `_app/`
 //   _app/model/manifest.json + the model in parts of PART bytes named by content hash (cached
 //                            forever by the worker; hosts like Cloudflare Pages cap files at 25 MiB)
 // --base: the URL path the site is served under ("/" or e.g. "/slopshadowban/").
 // --out: the output directory (emptied first).
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { initSync, favicon_ico, logo_png } from "./pkg/slopweb.js";
+import { initSync, favicon_ico, logo_png, stylesheet } from "./pkg/slopweb.js";
 import { join } from "node:path";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
@@ -39,9 +41,14 @@ for (const [name, src] of appFiles) {
   mkdirSync(join(out, app, name, ".."), { recursive: true });
   copyFileSync(src, join(out, app, name));
 }
+// The pages' stylesheet (stock Bootstrap), at the content-hashed path the pages link.
+const css = stylesheet().slice(1);
+mkdirSync(join(out, css, ".."), { recursive: true });
+copyFileSync(join(web, "../assets/bootstrap/bootstrap.min.css"), join(out, css));
 const shell = readFileSync(join(web, "static/index.html"), "utf8")
   .replaceAll("{{BASE}}", base)
   .replaceAll("{{APP}}", base + app)
+  .replaceAll("{{STYLESHEET}}", base + css)
   .replace("{{FAVICON}}", dataUri("image/x-icon", favicon_ico()))
   .replace("{{TOUCH_ICON}}", dataUri("image/png", logo_png(180)));
 writeFileSync(join(out, "index.html"), shell);

@@ -10,6 +10,8 @@ const BASE = new URL("../../", import.meta.url).pathname; // the site root ("/" 
 const HOST = location.host;
 const frame = document.getElementById("page");
 const status = document.getElementById("status");
+// The pages' stylesheet (stock Bootstrap; web/site.mjs puts its URL in index.html).
+const STYLESHEET = document.querySelector('link[rel="stylesheet"]').href;
 const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
 
 let nextId = 1;
@@ -87,6 +89,15 @@ function image(path) {
   return images.get(path);
 }
 
+/**
+ * The start of a page showing a text body (JSON, other text kinds) in the pages' style; the
+ * caller writes the (escaped) text and "</pre>". The pre-wrap style keeps the text's own lines.
+ */
+const textPage = (path) =>
+  `<!doctype html><title>${esc(path)}</title><link rel="stylesheet" href="${STYLESHEET}"><body class="bg-body-tertiary">` +
+  `<main class="container-xl py-4"><h1 class="h6 font-monospace text-body-secondary text-break mb-3">${esc(path)}</h1>` +
+  `<pre class="bg-body border rounded-3 shadow-sm p-4 text-break" style="white-space:pre-wrap">`;
+
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Follow a link to `path` (+ `hash`): a new history entry, unless it is the page shown. */
@@ -104,6 +115,7 @@ function show(path) {
   if (viewerUrl) URL.revokeObjectURL(viewerUrl);
   viewerUrl = null;
   let kind = null;
+  let head = null; // an HTML page's text before "</head>", while incomplete
   current = request(path, (m) => {
     if (m.type === "done") console.log(path, m.stats); // also for superseded pages: "stopped": true
     if (m.id !== current) return; // superseded by a newer navigation
@@ -113,10 +125,10 @@ function show(path) {
         const text = new TextDecoder().decode(m.bytes);
         // The document's own text; quoted site paths become links.
         const linked = esc(text).replace(/&quot;(\/[A-Za-z0-9\/_.-]*)&quot;/g, (_, p) => `&quot;<a href="${p}">${p}</a>&quot;`);
-        doc.write(`<!doctype html><title>${esc(path)}</title><pre style="white-space:pre-wrap;word-break:break-word">${linked}</pre>`);
+        doc.write(`${textPage(path)}${linked}</pre>`);
       } else {
         // An image: the chart on its own, as a browser shows an image URL.
-        doc.write(`<!doctype html><title>${esc(path)}</title><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#222"><img alt="${esc(path)}">`);
+        doc.write(`<!doctype html><title>${esc(path)}</title><link rel="stylesheet" href="${STYLESHEET}"><body class="d-grid align-items-center justify-content-center min-vh-100 bg-dark"><img alt="${esc(path)}" class="img-fluid">`);
         viewerUrl = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
         doc.querySelector("img").src = viewerUrl;
       }
@@ -124,13 +136,27 @@ function show(path) {
       doc.close();
     } else if (m.type === "start") {
       kind = m.contentType;
-      if (!kind.startsWith("text/html")) doc.write(`<!doctype html><title>${esc(path)}</title><pre style="white-space:pre-wrap">`);
+      if (kind.startsWith("text/html")) head = "";
+      else doc.write(textPage(path));
     } else if (m.type === "chunk") {
-      doc.write(kind.startsWith("text/html") ? m.text : esc(m.text));
+      let text = m.text;
+      if (head !== null) {
+        // The page's <head> is held back until complete, then written with its root-relative
+        // links (the stylesheet) under BASE: fix() runs after insertion, too late for a <link>
+        // (the browser would already be fetching the wrong URL).
+        head += text;
+        const end = head.indexOf("</head>");
+        if (end < 0) return;
+        text = BASE === "/" ? head : head.slice(0, end).replace(/(<link [^>]*href=")\/(?!\/)/g, `$1${BASE}`) + head.slice(end);
+        head = null;
+      }
+      doc.write(kind.startsWith("text/html") ? text : esc(text));
       if (doc.title && document.title !== doc.title) document.title = doc.title;
     } else if (m.type === "done") {
+      if (head) doc.write(head);
       doc.close();
     } else if (m.type === "error") {
+      if (head) doc.write(head);
       doc.write(`<pre>${esc(m.message)}</pre>`);
       doc.close();
     }

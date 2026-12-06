@@ -487,8 +487,16 @@ impl SnippetPool {
     }
 }
 
-fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool, out: &mut String) {
+/// The stylesheet every page links: Bootstrap 5.3.9's `bootstrap.min.css`, stock and unmodified
+/// (`assets/bootstrap/`, MIT; sha256 9caac977…719d, the npm/jsDelivr file). The name carries the
+/// file's FNV-1a hash, so a cache can never serve an old one under it (checked by a test). The
+/// server answers this path itself (`src/bin/server.rs`); `web/site.mjs` copies the file there.
+pub const STYLESHEET: &str = "/_app/css/bootstrap-5.3.9.b2669060c73dc5c8.min.css";
+
+/// `n` distinct link targets for a list: (url, title). JSON targets when `json`.
+fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool) -> Vec<(String, String)> {
     let mut used = std::collections::HashSet::new();
+    let mut v = Vec::new();
     for _ in 0..n {
         let mut t = weaver.topical();
         for _ in 0..6 {
@@ -501,17 +509,28 @@ fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool, out: &mut String) {
             continue; // not enough distinct titles: a shorter list
         }
         let url = if json { json_url(&t) } else { html_url(&t) };
-        let label = if json { format!("{} (JSON)", esc(&t)) } else { esc(&t) };
-        out.push_str(&format!("<li><a href=\"{url}\">{label}</a></li>\n"));
+        v.push((url, esc(&t)));
         weaver.links += 1;
     }
+    v
 }
 
-/// Everything before the article text: head, header with navigation, breadcrumbs, <h1>.
+/// A small "JSON" label after a dataset link.
+const JSON_BADGE: &str = "<span class=\"badge rounded-pill text-bg-success\">JSON</span>";
+
+/// Everything before the article text: head, navbar, breadcrumbs, <h1>. The markup uses only
+/// Bootstrap's stock classes (no CSS of our own); the navbar needs no JavaScript (its links
+/// scroll sideways on narrow screens instead of collapsing behind a toggler).
 pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) -> String {
     let t = esc(title);
+    // The logo is `loading="lazy"` like the figures: in the browser build, web/static/shell.js
+    // swaps in the wasm-drawn image before a lazy image is fetched (an eager one would ask the
+    // static host, which has no such file).
     let mut out = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{t} | {host}</title>\n</head>\n<body>\n<header>\n<a href=\"/\">{host}</a>\n<nav><ul>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{t} | {host}</title>\n<link rel=\"stylesheet\" href=\"{STYLESHEET}\">\n</head>\n<body class=\"bg-body-tertiary\">\n\
+<header class=\"navbar navbar-expand bg-dark shadow-sm\" data-bs-theme=\"dark\">\n<div class=\"container-xl flex-wrap\">\n\
+<a class=\"navbar-brand fw-semibold d-flex align-items-center gap-2\" href=\"/\"><img src=\"/apple-touch-icon.png\" alt=\"\" width=\"32\" height=\"32\" loading=\"lazy\" class=\"rounded\">{host}</a>\n\
+<nav class=\"col-12 col-lg-auto overflow-x-auto\" aria-label=\"Site\"><ul class=\"navbar-nav text-nowrap\">\n"
     );
     // Site-wide navigation, sent before this page's own titles exist: short names the site
     // already has (concepts), or the site sections on a fresh site.
@@ -527,33 +546,42 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
             None => break,
         }
     }
+    let item = |url: &str, label: &str| format!("<li class=\"nav-item\"><a class=\"nav-link\" href=\"{url}\">{label}</a></li>\n");
     if nav.len() < 7 {
         for sec in SECTIONS.iter().take(7) {
-            out.push_str(&format!("<li><a href=\"/{sec}/\">{}</a></li>\n", unslug(sec)));
+            out.push_str(&item(&format!("/{sec}/"), &unslug(sec)));
             weaver.links += 1;
         }
     } else {
         for t in &nav {
-            out.push_str(&format!("<li><a href=\"{}\">{}</a></li>\n", html_url(t), esc(t)));
+            out.push_str(&item(&html_url(t), &esc(t)));
             weaver.links += 1;
         }
     }
-    out.push_str("</ul></nav>\n</header>\n<nav class=\"breadcrumbs\"><a href=\"/\">Home</a>");
+    out.push_str(
+        "</ul></nav>\n</div>\n</header>\n<main class=\"container-xl py-4\">\n<nav aria-label=\"breadcrumb\"><ol class=\"breadcrumb\">\n<li class=\"breadcrumb-item\"><a href=\"/\">Home</a></li>\n",
+    );
     let segs: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
     let mut acc = String::new();
     for (i, s) in segs.iter().enumerate() {
         acc.push('/');
         acc.push_str(s);
         if i + 1 < segs.len() {
-            out.push_str(&format!(" › <a href=\"{acc}/\">{}</a>", title_from_path(&format!("/{s}"))));
+            out.push_str(&format!("<li class=\"breadcrumb-item\"><a href=\"{acc}/\">{}</a></li>\n", title_from_path(&format!("/{s}"))));
             weaver.links += 1;
         }
     }
-    out.push_str(&format!("</nav>\n<main>\n<article>\n<h1>{t}</h1>\n"));
+    if !segs.is_empty() {
+        out.push_str(&format!("<li class=\"breadcrumb-item active\" aria-current=\"page\">{t}</li>\n"));
+    }
+    out.push_str(&format!(
+        "</ol></nav>\n<div class=\"row g-4\">\n<article class=\"col-lg-8\">\n<div class=\"bg-body border rounded-3 shadow-sm p-3 p-sm-4 p-lg-5\">\n<h1 class=\"display-5 fw-bold mb-4\">{t}</h1>\n"
+    ));
     out
 }
 
-/// Everything after the article: sidebar with links and glued-on snippets, footer.
+/// Everything after the article: figures, "See also", sidebar with links and glued-on
+/// snippets, footer.
 pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, host: &str) -> String {
     // Figures, chosen like links: this page's own chart (titled with this page's title, its
     // series named after this page's concepts), then the chart of one concept it links to.
@@ -570,7 +598,7 @@ pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, ho
             None => esc(&t),
         };
         out.push_str(&format!(
-            "<figure>\n<img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n<figcaption>Figure {}. {caption}</figcaption>\n</figure>\n",
+            "<figure class=\"figure d-block my-4\">\n<img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\" class=\"figure-img img-fluid rounded border\">\n<figcaption class=\"figure-caption\">Figure {}. {caption}</figcaption>\n</figure>\n",
             esc(&t),
             crate::imgslop::W,
             crate::imgslop::H,
@@ -578,35 +606,61 @@ pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, ho
         ));
         weaver.links += 1;
     }
-    out.push_str("</article>\n<aside>\n");
     if !weaver.concepts.is_empty() {
-        out.push_str("<h2>See also</h2>\n<ul>\n");
+        out.push_str("<section class=\"border-top pt-4 mt-4\">\n<h2 class=\"h5\">See also</h2>\n<ul class=\"list-inline mb-0\">\n");
         for c in weaver.concepts.clone() {
-            out.push_str(&format!("<li><a href=\"{}\">{}</a></li>\n", html_url(&c), esc(&c)));
+            out.push_str(&format!(
+                "<li class=\"list-inline-item mb-2\"><a class=\"btn btn-sm btn-outline-primary rounded-pill\" href=\"{}\">{}</a></li>\n",
+                html_url(&c),
+                esc(&c)
+            ));
             weaver.links += 1;
         }
-        out.push_str("</ul>\n");
+        out.push_str("</ul>\n</section>\n");
     }
-    out.push_str("<h2>Popular</h2>\n<ul>\n");
-    link_list(weaver, 8, false, &mut out);
-    out.push_str("</ul>\n<h2>Datasets</h2>\n<ul>\n");
-    link_list(weaver, 5, true, &mut out);
-    out.push_str("</ul>\n<h2>From around the site</h2>\n");
+    out.push_str("</div>\n</article>\n<aside class=\"col-lg-4\">\n");
+    let card = |out: &mut String, heading: &str| {
+        out.push_str(&format!("<section class=\"card shadow-sm mb-4\">\n<h2 class=\"card-header h6 text-uppercase py-3\">{heading}</h2>\n"));
+    };
+    card(&mut out, "Popular");
+    out.push_str("<ol class=\"list-group list-group-flush list-group-numbered\">\n");
+    for (url, label) in link_list(weaver, 8, false) {
+        out.push_str(&format!("<li class=\"list-group-item\"><a class=\"link-underline link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{url}\">{label}</a></li>\n"));
+    }
+    out.push_str("</ol>\n</section>\n");
+    card(&mut out, "Datasets");
+    out.push_str("<div class=\"list-group list-group-flush\">\n");
+    for (url, label) in link_list(weaver, 5, true) {
+        out.push_str(&format!(
+            "<a class=\"list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2\" href=\"{url}\">{label} {JSON_BADGE}</a>\n"
+        ));
+    }
+    out.push_str("</div>\n</section>\n");
+    card(&mut out, "From around the site");
+    out.push_str("<div class=\"card-body\">\n");
     for s in pool.sample(3, rng) {
-        let mut html = String::from("<p>");
+        let mut html = String::from("<p class=\"small text-body-secondary\">");
         for c in s.chars() {
             escape(c, &mut html);
         }
         html.push_str("</p>\n");
         out.push_str(&weaver.push(&html));
     }
-    out.push_str("</aside>\n</main>\n<footer>\n");
+    out.push_str("</div>\n</section>\n</aside>\n</div>\n</main>\n<footer class=\"bg-dark text-body-secondary pt-5 pb-4 mt-4\" data-bs-theme=\"dark\">\n<div class=\"container-xl\">\n<div class=\"row g-4\">\n");
     for heading in ["Explore", "Resources", "Community", "Data"] {
-        out.push_str(&format!("<section><h3>{heading}</h3><ul>\n"));
-        link_list(weaver, 6, heading == "Data", &mut out);
+        out.push_str(&format!("<section class=\"col-6 col-md-3\"><h3 class=\"h6 text-uppercase text-body-emphasis\">{heading}</h3><ul class=\"list-unstyled small\">\n"));
+        let json = heading == "Data";
+        for (url, label) in link_list(weaver, 6, json) {
+            let badge = if json { format!(" {JSON_BADGE}") } else { String::new() };
+            out.push_str(&format!(
+                "<li class=\"mb-2\"><a class=\"link-secondary link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{url}\">{label}</a>{badge}</li>\n"
+            ));
+        }
         out.push_str("</ul></section>\n");
     }
-    out.push_str(&format!("<p>&copy; {host}</p>\n</footer>\n</body>\n</html>\n"));
+    out.push_str(&format!(
+        "</div>\n<p class=\"small border-top border-secondary-subtle pt-4 mt-4 mb-0\">&copy; {host}</p>\n</div>\n</footer>\n</body>\n</html>\n"
+    ));
     out
 }
 

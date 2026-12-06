@@ -13,9 +13,7 @@ fn weaves_links_outside_tags_only() {
     assert!(out.contains("href=\"/") && out.contains("title=\"Hello Wonderful Alphas\">Hello</a>"), "{out}");
     assert!(out.contains(">Hello</a>") && out.contains(">wonderful</a>") && out.contains(">world</a>"), "{out}");
     assert!(out.contains(">betas</a></p><h2><a href") && out.contains(">Gammas</a></h2>"), "{out}");
-    let mut list = String::new();
-    link_list(&mut w, 8, false, &mut list);
-    assert_eq!(list.matches("<a href").count(), 3, "lists hold distinct titles");
+    assert_eq!(link_list(&mut w, 8, false).len(), 3, "lists hold distinct titles");
     assert_eq!(concept("Rome", false).as_deref(), Some("Rome"));
     assert_eq!(concept("Rome", true), None, "a capital at a sentence start says nothing");
     assert_eq!(concept("fermentation", false), None);
@@ -53,5 +51,31 @@ fn markdown_subset() {
         }
         r.finish();
         assert_eq!(r.headings, ["Section", "Doubled heading"]);
+    }
+}
+
+#[test]
+fn stylesheet_name_is_its_content_hash() {
+    // After updating `assets/bootstrap/bootstrap.min.css`, put the name printed here in `STYLESHEET`.
+    let css = std::str::from_utf8(include_bytes!("../../assets/bootstrap/bootstrap.min.css")).unwrap();
+    assert_eq!(STYLESHEET, format!("/_app/css/bootstrap-5.3.9.{:016x}.min.css", hash(css)));
+    assert!(css.contains("Bootstrap  v5.3.9 "), "the version in the name is the file's");
+}
+
+#[test]
+fn frame_links_the_stylesheet_and_is_balanced() {
+    let titles = Titles::new(10);
+    let mut w = LinkWeaver::new(&titles, "h", "/a/b.html", 0.0);
+    let head = frame_head(&mut w, "example.com", "/a/b.html", "B");
+    assert!(head.contains(&format!("<link rel=\"stylesheet\" href=\"{STYLESHEET}\">")), "{head}");
+    assert!(head.contains("<li class=\"breadcrumb-item\"><a href=\"/a/\">A</a></li>") && head.contains("aria-current=\"page\">B</li>"), "{head}");
+    assert_eq!(w.links, 8, "7 nav links + 1 breadcrumb");
+    w.concepts = vec!["Rome".into(), "Tiber".into()];
+    let tail = frame_tail(&mut w, &SnippetPool::builtin(10), &mut Rng::new(1), "example.com");
+    assert!(tail.contains(">See also</h2>") && tail.contains(">Rome</a>") && tail.ends_with("</html>\n"), "{tail}");
+    assert_eq!(tail.matches("<figure").count(), 2);
+    let page = head + &tail;
+    for tag in ["div", "section", "ul", "ol", "aside", "main", "footer", "figure", "nav", "header", "article"] {
+        assert_eq!(page.matches(&format!("<{tag} ")).count() + page.matches(&format!("<{tag}>")).count(), page.matches(&format!("</{tag}>")).count(), "<{tag}> balanced");
     }
 }

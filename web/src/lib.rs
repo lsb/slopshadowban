@@ -35,6 +35,13 @@ pub fn logo_png(n: u32) -> Vec<u8> {
     slopshadowban::imgslop::logo_png(n)
 }
 
+/// The site path of the pages' stylesheet (`htmlslop::STYLESHEET`), where `web/site.mjs` puts
+/// the file.
+#[wasm_bindgen]
+pub fn stylesheet() -> String {
+    slopshadowban::htmlslop::STYLESHEET.to_string()
+}
+
 /// The packed model file's bytes, in wasm memory. JS fills it in place (`ptr()`, `len()`) as
 /// the download streams in, so the ~100 MB never exist twice.
 #[wasm_bindgen]

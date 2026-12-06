@@ -69,7 +69,13 @@ hash. The host must:
 - answer unknown paths with `404.html` (S3 website hosting: set the error document to
   `404.html`; GitHub Pages and Cloudflare Pages do this by default) — every page URL of the
   site is "unknown" to the host, and the shell renders it;
-- serve `.wasm` as `application/wasm`.
+- serve `.wasm` as `application/wasm` and `.css` as `text/css` (browsers ignore a stylesheet
+  sent with another type; with `aws s3 sync`/`cp` the types come from the file extensions).
+
+The pages' stylesheet is stock Bootstrap (`assets/bootstrap/`, MIT), copied to
+`_app/css/bootstrap-<version>.<content hash>.min.css`: its name changes whenever its content
+does, so it can be cached forever (`Cache-Control: max-age=31536000, immutable` if your host lets
+you set headers).
 
 The model is cached only in secure contexts (https, or localhost): over plain http (e.g. an
 S3 website endpoint without CloudFront) every visit downloads it again.

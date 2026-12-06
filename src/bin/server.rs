@@ -3,7 +3,8 @@
 //!
 //! HTML: server-built page frame + the model's Markdown article (streamed, links woven in) +
 //! glued-on snippets. JSON and images (charts, the favicon): procedural, from code. Other
-//! types: the model, plain prompt. What each request gets is `site::Site`, shared with the
+//! types: the model, plain prompt. One path is a real file: the pages' stylesheet
+//! (`htmlslop::STYLESHEET`, stock Bootstrap, cached forever). What each request gets is `site::Site`, shared with the
 //! browser build (web/); this file is the HTTP side: headers, streaming, concurrency, logs.
 //!
 //! usage: server [--listen 127.0.0.1:8080] [--model DIR] [--format SPEC|FILE.safetensors]
@@ -16,7 +17,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State as AxState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use slopshadowban::htmlslop::PageStats;
+use slopshadowban::htmlslop::{PageStats, STYLESHEET};
 use slopshadowban::model::Model;
 use slopshadowban::site::{Config, Site};
 use slopshadowban::slop::{Kind, NoPause, Req, Slop, block_on};
@@ -26,6 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
+
+/// `htmlslop::STYLESHEET`'s bytes (its name is their hash: `htmlslop::tests`).
+const STYLESHEET_CSS: &[u8] = include_bytes!("../../assets/bootstrap/bootstrap.min.css");
 
 struct App {
     site: Site,
@@ -91,6 +95,15 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     let t0 = Instant::now();
+    if parts.uri.path() == STYLESHEET {
+        // The pages' stylesheet (stock Bootstrap): a real file, not slop. Its name changes with
+        // its content, so it may be cached forever.
+        eprintln!("#{id} {peer} {} {uri} -> CSS stylesheet: {} bytes", sreq.method, STYLESHEET_CSS.len());
+        let mut resp = Response::new(Body::from(Bytes::from_static(STYLESHEET_CSS)));
+        resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+        *resp.headers_mut() = resp_headers;
+        return resp;
+    }
     if let Some((body, what)) = app.site.procedural(kind, &sreq) {
         eprintln!("#{id} {peer} {} {uri} -> {} {what}: {} bytes in {:.2} ms", sreq.method, kind.name(), body.len(), t0.elapsed().as_secs_f64() * 1e3);
         let mut resp = Response::new(Body::from(body));
