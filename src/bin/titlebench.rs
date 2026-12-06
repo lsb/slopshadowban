@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     }
     slopshadowban::pool::init(4);
     let dir = std::path::Path::new("models/KLM-1.6-Chat");
-    let slop = Slop::new(Model::open(dir, &format)?, tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?)?;
+    let slop = Slop::new(Model::open(dir, &format)?, slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?)?;
     let (mut runs, mut zero, mut under6, mut total, mut toks, mut secs) = (0, 0, 0, 0, 0, 0.0);
     if pages.is_empty() {
         pages = PAGES.iter().map(|s| s.to_string()).collect();

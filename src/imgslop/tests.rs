@@ -97,3 +97,22 @@ fn blue_noise_is_a_permutation_without_clumps() {
     assert_eq!(base64(b"Man"), "TWFu");
     assert_eq!(base64(b"Ma"), "TWE=");
 }
+
+/// The embedded font is a subset (see `TTF`): every character a chart can draw has a glyph.
+/// Chart text is ASCII (titles, concepts, hosts and paths are, by construction) or literals in
+/// imgslop.rs; the SVG holds all of a chart's text.
+#[test]
+fn font_covers_chart_text() {
+    use ab_glyph::Font;
+    let font = ab_glyph::FontRef::try_from_slice(TTF).unwrap();
+    let (words, titles) = setup();
+    titles.set_subject("Quarterly Financials for Small Garden Centers", &["Potting soil", "Seed trays"].map(String::from));
+    let mut chars: std::collections::BTreeSet<char> = (' '..='~').collect();
+    for i in 0..300 {
+        for path in [format!("/images/chart-{i}.svg"), format!("/images/quarterly-financials-for-small-garden-centers-{i}.svg"), "/images/seed-trays.svg".into()] {
+            chars.extend(render_svg(&chart(&words, &titles, &format!("site{i}.example"), &path)).chars());
+        }
+    }
+    let missing: String = chars.into_iter().filter(|&c| c != '\n' && font.glyph_id(c).0 == 0).collect();
+    assert!(missing.is_empty(), "no glyph for {missing:?}");
+}

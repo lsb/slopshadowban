@@ -102,7 +102,7 @@ fn main() -> Result<()> {
     slopshadowban::pool::init(threads);
     let dir = std::path::Path::new("models/KLM-1.6-Chat");
     let model = Model::open(dir, &format)?;
-    let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
+    let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?;
     let words = Words::builtin();
     let slop = Slop::new(model, tok)?;
     let pool = SnippetPool::builtin(400);

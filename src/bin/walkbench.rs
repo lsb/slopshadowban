@@ -77,7 +77,7 @@ fn main() -> Result<()> {
     let dir = std::path::Path::new("models/KLM-1.6-Chat");
     let slop = Slop::new(
         Model::open(dir, "models/KLM-1.6-Chat/model.i8b128.safetensors")?,
-        tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?,
+        slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?,
     )?;
     let (mut total_hops, mut off_hops, mut first_exits) = (0usize, 0usize, Vec::new());
     for start in &starts {

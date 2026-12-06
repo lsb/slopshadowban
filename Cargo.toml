@@ -12,8 +12,8 @@ plotters-backend = "0.3.7"
 png = "0.18.1"
 safetensors = "0.8.0"
 serde_json = "1.0.154"
-tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 rayon = "1.12.0"
+unicode-general-category = "1.1.0"
 web-time = "1.1.0"
 
 # Native only: the HTTP server and memory-mapped model files.
@@ -23,11 +23,10 @@ memmap2 = "0.9.12"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
 tokio-stream = "0.1.19"
 
-# wasm: the tokenizer's random sources (BPE dropout, ahash seeds; unused by us) need a browser
-# backend to compile; see .cargo/config.toml for the matching getrandom cfg.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-tokenizers = { version = "0.23.2", default-features = false, features = ["unstable_wasm"] }
-getrandom = { version = "0.4", features = ["wasm_js"] }
+# `tok` is tested against the `tokenizers` crate and `regex`: same ids, same character classes.
+[dev-dependencies]
+regex = "1.13.2"
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 
 [profile.release]
 lto = "fat"

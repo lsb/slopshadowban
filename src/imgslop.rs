@@ -37,6 +37,13 @@ const NOISE_RGB: [u8; 3] = [30, 50, 90];
 const NOISE_ALPHA: u8 = 28;
 const FONT: &str = "sans-serif";
 
+/// DejaVu Sans Condensed 2.37, subset (fontTools 4.60) to the characters charts can contain
+/// (ASCII titles, hosts and concepts; the literals in this file; see the test
+/// `font_covers_chart_text`) plus the rest of Latin-1/Latin Extended-A and common punctuation;
+/// hinting and the tables ab_glyph doesn't read dropped (50 KB, was 680 KB: most of the browser
+/// build). Outlines, advances and kerning are unchanged, so charts are byte-identical:
+/// `pyftsubset DejaVuSansCondensed.ttf --unicodes=U+0020-007E,U+00A0-017F,U+2010-2027,U+2030-203A,U+2070-209F,U+20AC,U+2122,U+2190-2193,U+2212,U+2264,U+2265
+///  --notdef-outline --no-hinting --drop-tables+=GPOS,GSUB,GDEF,MATH,FFTM,gasp --no-glyph-names --legacy-kern --name-IDs='*'`
 const TTF: &[u8] = include_bytes!("../assets/fonts/DejaVuSansCondensed.ttf");
 
 /// A backend with our own text measuring (both formats) and drawing (`raster`: PNG). plotters

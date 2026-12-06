@@ -7,8 +7,8 @@ fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let dir = std::path::PathBuf::from(&a[1]);
     let chunk: usize = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(512);
-    let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
-    let ids = tok.encode(std::fs::read_to_string(&a[4])?, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
+    let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?;
+    let ids = tok.encode(&std::fs::read_to_string(&a[4])?);
     let (ma, mb) = (Model::open(&dir, &a[2])?, Model::open(&dir, &a[3])?);
     let (mut maxd, mut n, mut identical) = (0.0f32, 0usize, true);
     for c in ids.chunks(chunk) {

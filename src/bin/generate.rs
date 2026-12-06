@@ -32,14 +32,14 @@ fn main() -> Result<()> {
     let t_load = Instant::now();
     let model = Model::open(&dir, &format)?;
     eprintln!("[loaded {format} in {:.1} ms, weights {:.2} MB, mapped {}]", t_load.elapsed().as_secs_f64() * 1e3, model.weight_bytes() as f64 / 1e6, model.fully_mapped());
-    let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
+    let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?;
     let user = if prompt.is_empty() { "please write ten paragraphs about regular expressions".into() } else { prompt.join(" ") };
     let text = format!(
         "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n{}",
         if think { "/think" } else { "/no_think" },
         if think { "<think>\n" } else { "<think>\n\n</think>\n\n" }
     );
-    let ids = tok.encode(text, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
+    let ids = tok.encode(&text);
     let mut sampler = Sampler::new(temp, top_p, seed);
     let mut st = State::new();
     let t0 = Instant::now();
@@ -56,7 +56,7 @@ fn main() -> Result<()> {
         }
         out.push(next);
         if !quiet {
-            let s = tok.decode(&out, false).map_err(anyhow::Error::msg)?;
+            let s = tok.decode(&out);
             // print only complete UTF-8 prefixes
             if !s.ends_with('\u{FFFD}') {
                 print!("{}", &s[printed..]);

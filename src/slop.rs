@@ -228,16 +228,16 @@ const CONTROL: [u32; 5] = [0, 1, 4096, 4098, 4099];
 
 pub struct Slop {
     pub model: Model,
-    pub tok: tokenizers::Tokenizer,
+    pub tok: crate::tok::Tokenizer,
     /// Whether each token id's text contains '<' or '>' (masked in text-only output).
     angle: Vec<bool>,
 }
 
 impl Slop {
-    pub fn new(model: Model, tok: tokenizers::Tokenizer) -> Result<Self> {
+    pub fn new(model: Model, tok: crate::tok::Tokenizer) -> Result<Self> {
         let mut angle = Vec::with_capacity(REAL_VOCAB);
         for id in 0..REAL_VOCAB as u32 {
-            let t = tok.decode(&[id], false).map_err(anyhow::Error::msg)?;
+            let t = tok.decode(&[id]);
             // Special tokens (<|im_end|> etc.) are not text: never masked here.
             angle.push(!SPECIAL.contains(&id) && (t.contains('<') || t.contains('>')));
         }
@@ -269,7 +269,7 @@ impl Slop {
     pub async fn respond(&self, variant: &str, req: &Req, kind: Kind, p: &Params, pause: &impl Pause, sink: &mut dyn FnMut(&str) -> Flow) -> Result<Stats> {
         let t0 = Instant::now();
         let (prompt, prefill, text_only) = Self::render(variant, req, kind)?;
-        let mut ids = self.tok.encode(prompt, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
+        let mut ids = self.tok.encode(&prompt);
         let budget = self.model.max_context.saturating_sub(p.max_tokens).max(64);
         if ids.len() > budget {
             ids.drain(..ids.len() - budget);
@@ -316,7 +316,7 @@ impl Slop {
                 break;
             }
             out.push(next);
-            let text = self.tok.decode(&out, false).map_err(anyhow::Error::msg)?;
+            let text = self.tok.decode(&out);
             if !text.ends_with('\u{FFFD}') && text.len() > sent {
                 let flow = sink(&text[sent..]);
                 sent = text.len();

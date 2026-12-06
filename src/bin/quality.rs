@@ -18,8 +18,8 @@ fn main() -> Result<()> {
     let format = &a[3];
     slopshadowban::pool::init(4);
     let chunk: usize = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1024);
-    let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
-    let ids = tok.encode(std::fs::read_to_string(&a[2])?, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
+    let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?;
+    let ids = tok.encode(&std::fs::read_to_string(&a[2])?);
     let reference = Model::load(&dir, QuantSpec::uniform(if cfg!(target_os = "macos") { Format::Blas } else { Format::F32 }))?;
     let model = Model::open(&dir, format)?;
     let wbytes = model.weight_bytes();

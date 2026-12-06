@@ -62,7 +62,7 @@ async fn main() -> Result<()> {
     let dir = std::path::PathBuf::from(&model_dir);
     let t0 = Instant::now();
     let model = Model::open(&dir, &format)?;
-    let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
+    let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?;
     eprintln!(
         "loaded {format} in {:.1} ms ({:.1} MB weights, mapped: {}), {threads} threads, prompt {variant}",
         t0.elapsed().as_secs_f64() * 1e3, model.weight_bytes() as f64 / 1e6, model.fully_mapped()

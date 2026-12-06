@@ -100,7 +100,7 @@ impl Engine {
             format.parse().and_then(|spec| Model::from_f32(config, bytes.0, spec))
         }
         .map_err(js_err)?;
-        let tok: tokenizers::Tokenizer = tokenizer.parse().map_err(js_err)?;
+        let tok: slopshadowban::tok::Tokenizer = tokenizer.parse().map_err(js_err)?;
         let site = Site::new(Slop::new(model, tok).map_err(js_err)?, Config::default());
         Ok(Engine { site: Rc::new(site), current: Rc::new(Cell::new(0)), state: RefCell::new(State::new()) })
     }
@@ -148,11 +148,11 @@ impl Engine {
     }
 
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, JsError> {
-        Ok(self.site.slop.tok.encode(text, false).map_err(js_err)?.get_ids().to_vec())
+        Ok(self.site.slop.tok.encode(text))
     }
 
     pub fn decode(&self, ids: &[u32]) -> Result<String, JsError> {
-        self.site.slop.tok.decode(ids, false).map_err(js_err)
+        Ok(self.site.slop.tok.decode(ids))
     }
 
     pub fn reset(&self) {

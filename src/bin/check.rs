@@ -23,7 +23,7 @@ fn main() -> Result<()> {
     let t0 = Instant::now();
     let model = Model::open(&dir, args.get(3).map(String::as_str).unwrap_or("f32"))?;
     println!("loaded in {:?}", t0.elapsed());
-    let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
+    let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?;
     let mut ok = true;
     let mut names: Vec<String> = std::fs::read_dir(&gdir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok()?.strip_suffix(".json").map(String::from))
@@ -33,8 +33,7 @@ fn main() -> Result<()> {
         let g: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{gdir}/{name}.json"))?)?;
         let ids: Vec<u32> = g["ids"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
         let greedy: Vec<u32> = g["greedy"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
-        let enc = tok.encode(g["text"].as_str().unwrap(), false).map_err(anyhow::Error::msg)?;
-        let tok_ok = enc.get_ids() == ids.as_slice();
+        let tok_ok = tok.encode(g["text"].as_str().unwrap()) == ids;
         let gold: Vec<f32> = std::fs::read(format!("{gdir}/{name}.logits.bin"))?
             .chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
 
@@ -79,7 +78,7 @@ fn main() -> Result<()> {
             if same { "MATCH" } else { "DIFFERS" }, dt.as_secs_f64() * 1000.0 / greedy.len() as f64,
         );
         if !same {
-            println!("  rust: {:?}\n  gold: {:?}", tok.decode(&out, false), g["greedy_text"]);
+            println!("  rust: {:?}\n  gold: {:?}", tok.decode(&out), g["greedy_text"]);
         }
     }
     println!("{}", if ok { "ALL OK" } else { "FAILURES" });
