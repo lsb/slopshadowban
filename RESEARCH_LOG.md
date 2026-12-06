@@ -883,3 +883,39 @@ Check: slopbench (same seeds) vs step 14a's baseline: all 10 outputs (6 pages, 4
 byte-identical; metrics identical except timing. Decode 4.8–5.2 vs 3.5–4.4 ms/tok, measured
 while another agent's wasm builds/benchmarks ran on the same machine: not comparable (to be
 re-measured on a quiet machine).
+
+### 14d. wasm SIMD128 kernels (a subagent, commit 4d68ee9; only `src/linear.rs`)
+
+Profiled first (`node --cpu-prof`, 200-token decode, self time) on the scalar build:
+`forward_i8` with the inlined scalar int8 dot 64.9%, **`fmaf` 13.5%** (`f32::mul_add` has no
+wasm instruction, so every `dot`/`dot_f16` element was a software fused multiply-add call: the
+f16 lm_head, attention, `Sources::mix`), libm `expf` 4.6%, `quantize_i8` + `roundf` 2.8%.
+
+Kernels (`mod wasm`, `cfg(all(target_arch = "wasm32", target_feature = "simd128"))`,
+dispatched like the NEON ones; scalar and NEON paths untouched):
+1. `dot_i8_nested` (i8b128 weights × activations in blocks of 32): i8→i16 extend +
+   `i32x4.dot_i16x8_s`, f32 scale per 32-block, weight scale per 128-block. ×0.578.
+2. `dot`, `dot_f16`: f32x4 mul then add, 16 lanes (no `fmaf`); f16→f32 by integer shift. ×0.636.
+3. `quantize_i8`: SIMD absmax and an exact copy of `f32::round`: logits bit-identical to
+   the build without it. ×0.94.
+
+Measuring: the machine was shared (load up to 14) and separate runs of one build ranged
+5.9–9.4 ms/tok, so A/Bs ran **two builds in one Node process, alternating token by token**
+(median per-token ratio). Rejected (ratio ≈ 1.0 both orders): extmul + extadd_pairwise, two
+inner accumulators, activations pre-widened to i16. A deliberately wrong build replacing the
+int8 multiply with one add was only 12% faster: integer arithmetic is now ≤ ~12% of decode.
+Relaxed SIMD not used: Safari has it only behind a JSC flag (webassembly.org features.json).
+
+| decode (Node 26, M5 Max, 1 thread) | before | after |
+|---|---|---|
+| int8, same-process A/B | median 20.7–23.2 ms/tok | 7.1–7.8 (×0.342) |
+| f32, same-process A/B | 179 | 9.8 (×0.051) |
+| native int8, 1 thread, for reference | sdot 3.4 / generic 8.8–9.2 | |
+
+Correctness: `check.mjs` int8 ALL OK, KL vs golden chat/colors/eos_reset/http 3.55e-3 /
+5.11e-4 / 7.42e-4 / 1.57e-3 (native 2.79e-3 / 4.50e-4 / 5.76e-4 / 1.36e-3); `--f32` ALL OK
+(max |Δ| ≤ 1.61e-4, greedy 4/4). Native int8 logits byte-identical before/after; 21 tests pass.
+
+Open: `forward_i8` still ~60% (~91 MB of int8 weights per token ≈ 27 GB/s on one thread:
+hypothesis, not shown: loads/bandwidth now limit it); `expf` (model.rs) now 14%; no x86
+browser measured.
