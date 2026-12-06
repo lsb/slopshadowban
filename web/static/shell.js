@@ -6,7 +6,7 @@
 // memory) and the address bar follows with pushState; reloads and deep links come back here
 // through 404.html (a copy of index.html).
 
-const BASE = new URL("../", import.meta.url).pathname; // the site root, e.g. "/" or "/repo/"
+const BASE = new URL("../../", import.meta.url).pathname; // the site root ("/" or "/repo/"); this file is BASE/_app/<version>/
 const HOST = location.host;
 const frame = document.getElementById("page");
 const status = document.getElementById("status");
@@ -14,8 +14,13 @@ const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module
 
 let nextId = 1;
 let current = 0; // id of the request the iframe shows
+let failed = false; // loading the model failed: keep the error on screen
+let viewerUrl = null; // blob URL of the image shown on its own (revoked on the next view)
 const pending = new Map(); // id -> handler for the worker's messages about it
-const images = new Map(); // site path -> Promise<blob URL>
+const images = new Map(); // site path -> Promise<blob URL>, at most MAX_IMAGES (oldest revoked)
+const MAX_IMAGES = 200;
+// Paths the server answers with a procedural image (slop::Kind::of).
+const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i;
 
 // Site path ("/learn/x.html") <-> URL path under BASE.
 const toUrl = (path) => BASE + path.slice(1);
@@ -28,50 +33,67 @@ function say(text) {
   status.hidden = !text;
 }
 
-worker.onerror = (e) => say(`Error starting the worker: ${e.message ?? "see the console"}`);
+worker.onerror = (e) => {
+  failed = true;
+  say(`Error starting the worker: ${e.message ?? "see the console"}`);
+};
 worker.onmessage = ({ data }) => {
   if (data.type === "progress") {
-    say(`Downloading the language model: ${(data.loaded / 2 ** 20).toFixed(0)} of ${(data.total / 2 ** 20).toFixed(0)} MB (once; it is cached for next time)`);
+    if (!failed) say(`Downloading the language model: ${(data.loaded / 1e6).toFixed(0)} of ${(data.total / 1e6).toFixed(0)} MB (once; it is cached for next time)`);
   } else if (data.type === "ready") {
     say("");
     console.log(`model ready in ${(data.ms / 1000).toFixed(1)} s`);
     show(toPath(location.pathname));
   } else if (data.type === "error" && !pending.has(data.id)) {
-    say(`Error: ${data.message}`);
+    failed = true;
+    say(`Could not load the site: ${data.message}. Reload to try again.`);
   } else {
     pending.get(data.id)?.(data);
   }
 };
 
-/** Ask the worker for `path`; `on` gets its messages (body | start, chunk…, done | error). */
-function request(path, on) {
+/**
+ * Ask the worker for `path`; `on` gets its messages (body | start, chunk…, done | error).
+ * `nav`: what the iframe will show (stops a page still being written); `image`: only a
+ * procedural image will do (never starts the model).
+ */
+function request(path, on, { nav = false, image = false } = {}) {
   const id = nextId++;
   pending.set(id, (m) => {
     if (m.type === "body" || m.type === "done" || m.type === "error") pending.delete(id);
     on(m);
   });
-  worker.postMessage({ type: "get", id, path, host: HOST, seed: Date.now() * 1000 + (id % 1000) });
+  worker.postMessage({ type: "get", id, path, host: HOST, seed: Date.now() * 1000 + (id % 1000), nav, image });
   return id;
 }
 
-/** A blob URL for a procedural image (charts, icons), made once per path. */
+/** A blob URL for a procedural image (a chart), made once per path. */
 function image(path) {
   if (!images.has(path)) {
-    images.set(path, new Promise((resolve, reject) => {
+    const p = new Promise((resolve, reject) => {
       request(path, (m) => {
         if (m.type === "body") resolve(URL.createObjectURL(new Blob([m.bytes], { type: m.contentType })));
         else if (m.type === "error") reject(new Error(m.message));
-      });
-    }));
+      }, { image: true });
+    });
+    p.catch(() => images.delete(path)); // not cached: the next page may try again
+    images.set(path, p);
+    if (images.size > MAX_IMAGES) {
+      const [oldest, q] = images.entries().next().value;
+      images.delete(oldest);
+      q.then((u) => URL.revokeObjectURL(u), () => {});
+    }
   }
   return images.get(path);
 }
 
-const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** Show `path` in the iframe; `push`: a new history entry (a followed link). */
-function navigate(path, push) {
-  if (push) history.pushState(null, "", toUrl(path));
+/** Follow a link to `path` (+ `hash`): a new history entry, unless it is the page shown. */
+function navigate(path, hash) {
+  const url = toUrl(path) + hash;
+  if (toPath(location.pathname) === path) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
   show(path);
 }
 
@@ -79,6 +101,8 @@ function show(path) {
   const doc = frame.contentDocument;
   doc.open();
   watch(doc);
+  if (viewerUrl) URL.revokeObjectURL(viewerUrl);
+  viewerUrl = null;
   let kind = null;
   current = request(path, (m) => {
     if (m.type === "done") console.log(path, m.stats); // also for superseded pages: "stopped": true
@@ -88,15 +112,15 @@ function show(path) {
       if (kind.startsWith("application/json")) {
         const text = new TextDecoder().decode(m.bytes);
         // The document's own text; quoted site paths become links.
-        const linked = esc(text).replace(/"(\/[A-Za-z0-9\/_.-]*)"/g, (_, p) => `"<a href="${p}">${p}</a>"`);
+        const linked = esc(text).replace(/&quot;(\/[A-Za-z0-9\/_.-]*)&quot;/g, (_, p) => `&quot;<a href="${p}">${p}</a>&quot;`);
         doc.write(`<!doctype html><title>${esc(path)}</title><pre style="white-space:pre-wrap;word-break:break-word">${linked}</pre>`);
-        document.title = path;
       } else {
-        // An image: the chart (or the logo) on its own, as a browser shows an image URL.
+        // An image: the chart on its own, as a browser shows an image URL.
         doc.write(`<!doctype html><title>${esc(path)}</title><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#222"><img alt="${esc(path)}">`);
-        doc.querySelector("img").src = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
-        document.title = path;
+        viewerUrl = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
+        doc.querySelector("img").src = viewerUrl;
       }
+      document.title = path;
       doc.close();
     } else if (m.type === "start") {
       kind = m.contentType;
@@ -110,7 +134,7 @@ function show(path) {
       doc.write(`<pre>${esc(m.message)}</pre>`);
       doc.close();
     }
-  });
+  }, { nav: true });
 }
 
 /**
@@ -121,10 +145,11 @@ function watch(doc) {
   doc.addEventListener("click", (e) => {
     const a = e.target.closest?.("a[href]");
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (a.target && a.target !== "_self") return;
     const url = new URL(a.getAttribute("href"), location.href);
     if (url.origin !== location.origin || (url.pathname === location.pathname && url.hash)) return;
     e.preventDefault();
-    navigate(toPath(url.pathname), true);
+    navigate(toPath(url.pathname), url.hash);
   });
   new MutationObserver((records) => {
     for (const r of records) {
@@ -146,7 +171,7 @@ function fix(el) {
     const src = el.getAttribute("src");
     if (src?.startsWith("/")) {
       el.removeAttribute("src"); // the static host has no such file
-      image(src).then((u) => (el.src = u), () => {});
+      if (IMAGE.test(src)) image(src).then((u) => (el.src = u), () => {});
     }
   }
 }

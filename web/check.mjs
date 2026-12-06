@@ -5,7 +5,8 @@
 //   Default, the packed int8 model: int8 activation rounding turns float-order and libm
 //   differences into logit differences of up to ~1 between any two builds (native sdot vs native
 //   generic differ that much too; step 14), so it is judged by mean KL(golden || build) per
-//   position, the quality measure of steps 3–6, next to native's KL from its dumps.
+//   position, the quality measure of steps 3–6: < 1e-2 per prompt (native: 4.5e-4–3.2e-3), and
+//   with native dumps also < 2× native + 1e-3. Greedy agreement is shown, not required.
 //   native_dump_dir: written by `check MODEL_DIR GOLDEN_DIR FILE.safetensors DUMP_DIR`.
 import { readFileSync, readdirSync } from "node:fs";
 import { initSync, Engine, ModelBytes } from "./pkg/slopweb.js";
@@ -89,6 +90,7 @@ for (const name of readdirSync(gdir).filter((f) => f.endsWith(".json")).map((f) 
   } else {
     const k = kl(gold, logits);
     line += ` | KL vs golden ${k.toExponential(2)}`;
+    ok &&= k < 1e-2;
     if (ndir) {
       const kn = kl(gold, f32(`${ndir}/${name}.logits.bin`));
       const gSame = same(out, JSON.parse(readFileSync(`${ndir}/${name}.greedy.json`, "utf8")));

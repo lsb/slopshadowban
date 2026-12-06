@@ -9,7 +9,13 @@ const [root = "dist", port = "8000", base = "/"] = process.argv.slice(2);
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".bin": "application/octet-stream" };
 
 createServer(async (req, res) => {
-  const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  let path;
+  try {
+    path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  } catch {
+    res.writeHead(400).end();
+    return;
+  }
   let file = null;
   if (path.startsWith(base)) {
     const rel = normalize(path.slice(base.length)).replace(/^(\.\.(\/|$))+/, "");

@@ -3,12 +3,15 @@
 //   index.html, 404.html     the shell (404.html: static hosts serve it for every unknown path,
 //                            so deep links and reloads of /any/page.html start the shell too),
 //                            with the logo (drawn by the wasm build) inline as data: URIs
-//   _app/shell.js, worker.js, pkg/   the app
+//   _app/<version>/shell.js, worker.js, pkg/   the app, in a directory named by the hash of its
+//                            files (a cache can never mix an old slopweb.js with a new wasm)
+//   .nojekyll                GitHub Pages (branch deploys) would otherwise drop `_app/`
 //   _app/model/manifest.json + the model in parts of PART bytes named by content hash (cached
 //                            forever by the worker; hosts like Cloudflare Pages cap files at 25 MiB)
 // --base: the URL path the site is served under ("/" or e.g. "/slopshadowban/").
+// --out: the output directory (emptied first).
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { initSync, favicon_ico, logo_png } from "./pkg/slopweb.js";
 import { join } from "node:path";
 
@@ -22,18 +25,27 @@ if (!/^\/([A-Za-z0-9._-]+\/)*$/.test(base)) throw new Error(`--base must look li
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "_app/model"), { recursive: true });
+writeFileSync(join(out, ".nojekyll"), "");
 
 initSync({ module: readFileSync(join(web, "pkg/slopweb_bg.wasm")) });
 const dataUri = (type, bytes) => `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+// The app's files and their combined hash.
+const pkgFiles = ["slopweb.js", "slopweb_bg.wasm", ...readdirSync(join(web, "pkg/snippets"), { recursive: true }).map((f) => join("snippets", f)).filter((f) => statSync(join(web, "pkg", f)).isFile())];
+const appFiles = [...["shell.js", "worker.js"].map((f) => [f, join(web, "static", f)]), ...pkgFiles.map((f) => [join("pkg", f), join(web, "pkg", f)])];
+const h = createHash("sha256");
+for (const [name, src] of appFiles) h.update(name).update(readFileSync(src));
+const app = `_app/${h.digest("hex").slice(0, 12)}/`;
+for (const [name, src] of appFiles) {
+  mkdirSync(join(out, app, name, ".."), { recursive: true });
+  copyFileSync(src, join(out, app, name));
+}
 const shell = readFileSync(join(web, "static/index.html"), "utf8")
   .replaceAll("{{BASE}}", base)
+  .replaceAll("{{APP}}", base + app)
   .replace("{{FAVICON}}", dataUri("image/x-icon", favicon_ico()))
   .replace("{{TOUCH_ICON}}", dataUri("image/png", logo_png(180)));
 writeFileSync(join(out, "index.html"), shell);
 writeFileSync(join(out, "404.html"), shell);
-for (const f of ["shell.js", "worker.js"]) copyFileSync(join(web, "static", f), join(out, "_app", f));
-// The whole package: wasm-bindgen puts inline JS in pkg/snippets/.
-cpSync(join(web, "pkg"), join(out, "_app/pkg"), { recursive: true, filter: (f) => !f.endsWith(".d.ts") && !f.endsWith(".gitignore") });
 
 const hash = (b) => createHash("sha256").update(b).digest("hex").slice(0, 12);
 const named = (name, bytes) => {
@@ -54,4 +66,4 @@ const manifest = {
   tokenizer: named("tokenizer.json", readFileSync(join(modelDir, "tokenizer.json"))),
 };
 writeFileSync(join(out, "_app/model/manifest.json"), JSON.stringify(manifest, null, 1));
-console.log(`${out}: base ${base}, wasm ${(readFileSync(join(web, "pkg/slopweb_bg.wasm")).length / 2 ** 20).toFixed(2)} MiB, model ${parts.length} parts, ${(model.length / 2 ** 20).toFixed(1)} MiB`);
+console.log(`${out}: base ${base}, app ${app}, wasm ${(readFileSync(join(web, "pkg/slopweb_bg.wasm")).length / 2 ** 20).toFixed(2)} MiB, model ${parts.length} parts, ${(model.length / 2 ** 20).toFixed(1)} MiB`);

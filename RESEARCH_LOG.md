@@ -1001,3 +1001,30 @@ Decode speed in Safari 27.2 (page main thread, same build, 100 greedy tokens × 
 compiling): 12.2–15.3 ms/tok (7.1–7.8 earlier in a quieter hour). So JSC ≈ 1.2–1.5× V8 here;
 to re-measure on a quiet machine. Prefill is ~18 ms per prompt token in wasm (not batched
 better than decode): for the article prompt (~120 tokens) that's ~2 s before the first word.
+
+### 14g. Fresh-eyes test (a subagent following web/README.md in a clean clone), and fixes
+
+Why: my own checks ran in my shell, with my knowledge of the steps; the user hit
+`cargo: command not found` (rustup was installed without touching the profile; `build.sh` now
+loads `~/.cargo/env`) and `zsh: bad pattern: [--base` (my "optional" brackets copied literally;
+`web/README.md` now has only copy-pasteable commands). A fresh agent then cloned the repo,
+ran every README command in a bare shell (`env -i`), used the site in its own Safari tab and
+read the web code. Its findings, each re-checked here before and after the fix:
+
+| finding (severity) | reproduced | fix | after |
+|---|---|---|---|
+| leaving a page mid-article for JSON or an image didn't stop it (only a new page generation did): it ran to 1024 tokens, adding its titles to the site (high) | yes (agent) | navigations are flagged `nav`; the worker cancels before answering | Safari: page → JSON link: page `stopped: true` after 44 tokens, 104 ms after the click |
+| a failed model part: later progress messages overwrote the error, stuck at "83 of 99 MB" (high) | yes (agent) | first failure aborts the other downloads (AbortController); no progress after it; error stays | Safari, a site copy missing part 3: "Could not load the site: /_app/model/model.3…bin: HTTP 404. Reload to try again." |
+| progress jumped in 16 MiB steps: `cache.put(res.clone())` read each part whole first (also a second copy in memory) (medium) | yes (agent, throttled proxy) | stream into wasm memory with progress (≤ 10/s), then cache a copy of the bytes | Safari behind a 10 MB/s-per-connection proxy: 0 → 25 → 56 → 87 → 104 MB over 2.5 s |
+| `serve.mjs` crashed on malformed %-encoding (medium) | yes (also here: it killed my running dev server) | 400 | 400, server stays up |
+| GitHub Pages branch deploys drop `_app/` (Jekyll) (medium, unverified) | — | write `.nojekyll` | — |
+| app files not versioned: a cache could mix old `slopweb.js` and new wasm (low, unverified) | — | app in `_app/<hash of its files>/`; model parts (already hashed) in `_app/model/` | Safari loads `/_app/4ecef9954420/shell.js` |
+| blob URLs never revoked; failed image promises cached (low) | code | viewer URL revoked on next view; chart cache capped at 200 (oldest revoked); failures not cached | — |
+| an `<img>` path without an image extension would start the model (low, unverified) | code | images are requested `image: true`: procedural or an error, never `generate` | — |
+| links: re-clicking the current page pushed a duplicate entry; `#hash` dropped; `target=_blank` opened in place (low) | code | replaceState for the same page; hash kept; non-`_self` targets not intercepted | — |
+| missing manifest gave a JSON parse error (low) | code | `fetchOk` checks status | — |
+| `check.mjs` printed ALL OK with no KL threshold unless native dumps were given | yes | int8 always requires KL < 1e-2 per prompt (native 4.5e-4–3.2e-3) | ALL OK |
+| README: which model files are missing and how to make them; golden `.bin` files; `--out`; MB vs MiB; the expected 404 in the console | — | README rewritten (download + `convert`; `golden.py` command, not re-run here) | — |
+
+After the fixes: `web/apitest.mjs` ALL OK, `web/check.mjs` ALL OK, JSON view still valid JSON
+with 120 links.
