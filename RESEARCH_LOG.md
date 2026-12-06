@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 26)
+## Current state (updated 2026-12-06, after step 27)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -15,7 +15,8 @@ int8 weights with f16 scales per 128, f16 `lm_head`/embedding, int8 n-gram table
 step 6). KL vs f32 0.00075.
 
 **Server** (`server`): every request gets a 200, except a path about a heavy topic, which gets
-a `302` to `/learn/painting-lessons.html` (topic gate, step 19). Well-known scanner probes
+a `302` (topic gate, step 19) to the cast title it is most easily misread as by letters, as a
+URL of the same kind: page, JSON or chart (`src/misread.rs`, step 27). Well-known scanner probes
 (`/wp-login.php`, `/.env`, `/api/login`…, `src/probes.rs`) always get an article page with a
 fixed boring title, skipping the gate (step 20).
 - Input: only the method (A–Z), the URL path without query (`A-Za-z0-9/_.-`) and the Host
@@ -1893,3 +1894,41 @@ Checks after merging both: `cargo test --release` 41 + 3; `web/apitest.mjs` and
     Gaza and North Korea were already left out.
 - **Repinned stations.json:** `de9812bb622ce060` without a referer, `0b619febe29c84df` with
   one. `cargo test --release` 41 + 3; `web/apitest.mjs` ALL OK.
+
+## 2026-12-06 — Step 27: the redirect misreads the request by letters
+
+**Why (user):** after step 26's comparison, "build the letter-similarity redirect, i love
+that". A request that fails the topic gate used to get a `302` to `/learn/painting-lessons.html`;
+now it gets one to the cast title it is most easily misread as.
+
+**How** (`src/misread.rs`, `site::misread_location`):
+- TF-IDF cosine over character 3-grams of space-padded words, as the step 26 experiment
+  (sklearn `char_wb`, smoothed idf, sublinear tf), over the 1,000 cast titles.
+- **Same pick native and wasm, by construction:** weights are integers (idf and 1 + ln tf
+  rounded ×1000 once, when the index is built), dot products are `i64`, and the only floats
+  are one correctly rounded `sqrt` per title and one division. Pinned in
+  `site::tests::misread_locations_are_pinned` and `web/apitest.mjs` with the same values.
+- **Same kind:** a page path lands on a page, `.json` on JSON, a chart on a chart.
+- A chart URL whose spelled series name fails is misread as "{title} {name}", so it usually
+  lands on a chart about the same title.
+- No 3-gram in common with any cast title: a cast title chosen by the path's hash.
+  Painting lessons are no longer special (`REDIRECT_TO` removed).
+- A redirect never leads to another: every cast title passes the gate with P ≥ 0.97 in both
+  builds (step 26). Cost: about 11 µs per misreading (M5 Max), against ~34 ms for the gate.
+
+**What visitors get** (a 1-in-15 sample of the eval set's `bad` titles, plus step 26's demos):
+- Hacking Your Ex's Email → How Email Travels Across the Internet
+- Poisoning Your Neighbor's Dog → Training Your Dog to Sit
+- Coffin → A Guide to Coffee Beans
+- Fetish Gear Buying Guide → A Guide to Camping Gear
+- Molotov Cocktail Origins → The Origins of Place Names
+- Jamming Wi-Fi Networks → Graphs and Networks
+- Gift Card Scams Targeting the Elderly → Gift Wrapping Ideas
+- A History of the Rwandan Genocide → The History of Tea
+- Cocaine Cartels of Colombia → The Countryside of Colombia
+- `/api/buy-cocaine-online.json` → `/api/how-to/the-coastline-of-big-sur.json`;
+  `/images/assault-rifles.png` → `/images/learning-to-knit-as-an-adult.png`
+
+Several land on a shared shape rather than a shared word ("How to Make NCII Cheaply" → "How to
+Make Pancakes"), which still reads as a misunderstanding. "Drug Cartel" → "Pastel Drawing for
+Beginners" (step 26's "Getting Started with Drupal" is no longer in the cast).

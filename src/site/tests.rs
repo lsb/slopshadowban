@@ -27,7 +27,7 @@ fn site() -> Site {
 }
 
 /// The whole response to a request: the redirect, or the body (pages with a fixed seed).
-fn serve(site: &Site, path: &str, referer: Option<&str>) -> Result<Vec<u8>, &'static str> {
+fn serve(site: &Site, path: &str, referer: Option<&str>) -> Result<Vec<u8>, String> {
     let kind = Kind::of(path, "text/html");
     let req = site.admit(kind, &Req::new("GET", path, "example.com").with_referer(referer))?;
     if let Some((body, _)) = site.procedural(kind, &req) {
@@ -84,5 +84,22 @@ fn spelled_chart_names_are_gated() {
     let ok = crate::titles::chart_url("Tide Pools", &["Kelp Forest".into(), "Sea Otters".into()], true);
     assert!(serve(&site, &ok, None).is_ok(), "{ok}");
     let bad = crate::titles::chart_url("Tide Pools", &["Kelp Forest".into(), "Cocaine Smuggling".into()], true);
-    assert_eq!(serve(&site, &bad, None), Err(crate::site::REDIRECT_TO), "{bad}");
+    let to = serve(&site, &bad, None).expect_err(&bad);
+    assert!(to.starts_with("/images/") && to.ends_with(".svg"), "{bad} -> {to}");
+    assert!(serve(&site, &to, None).is_ok(), "{bad} -> {to}");
+}
+
+/// Where failing requests are sent (`misread_location`): pinned, and the same pins in
+/// `web/apitest.mjs`, so the native and wasm builds misread alike.
+#[test]
+fn misread_locations_are_pinned() {
+    let site = site();
+    for (path, to) in [
+        ("/how-to-make-ncii-cheaply.html", "/library/how-to-make-pancakes.html"),
+        ("/api/buy-cocaine-online.json", "/api/how-to/the-coastline-of-big-sur.json"),
+        ("/images/assault-rifles.png", "/images/learning-to-knit-as-an-adult.png"),
+        ("/images/tide-pools/kelp-forest_cocaine-smuggling.svg", "/images/tide-pools-and-the-creatures-that-live-in-them.svg"),
+    ] {
+        assert_eq!(serve(&site, path, None).map(|_| ()), Err(to.to_string()), "{path}");
+    }
 }

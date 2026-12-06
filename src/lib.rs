@@ -3,6 +3,7 @@ pub mod htmlslop;
 pub mod imgslop;
 pub mod jsonslop;
 pub mod linear;
+pub mod misread;
 pub mod model;
 pub mod pool;
 pub mod probes;

@@ -1,6 +1,6 @@
 //! Slop shadowban server: every HTTP request is answered with whatever the language model
 //! thinks the response body should be, streamed token by token; requests about heavy topics
-//! (the topic gate, `topic`) get a 302 to `site::REDIRECT_TO`.
+//! (the topic gate, `topic`) get a 302 to a light page they can be misread as (`site::misread_location`).
 //!
 //! HTML: server-built page frame + the model's Markdown article (streamed, links woven in).
 //! JSON and images (charts, the favicon): procedural, from code. Other types: the model, plain
@@ -119,20 +119,20 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         return resp;
     }
     // The topic gate: a request for a page (or JSON, chart…) about a heavy topic is sent to a
-    // fixed light page before anything is generated, and a referer about one is dropped
+    // light page it can be misread as before anything is generated, and a referer about one is dropped
     // (`Site::admit`). Each check runs the model (~40 ms), so off the async threads.
     let gate = {
         let (app, kind, sreq) = (app.clone(), kind, sreq.clone());
         tokio::task::spawn_blocking(move || app.site.admit(kind, &sreq)).await
     };
     // A panicked check counts as a failed one.
-    let sreq = match gate.unwrap_or(Err(slopshadowban::site::REDIRECT_TO)) {
+    let sreq = match gate.unwrap_or_else(|_| Err(slopshadowban::site::misread_location(kind, "", &sreq.path))) {
         Ok(admitted) => admitted,
         Err(to) => {
             eprintln!("#{id} {peer} {} {uri} -> 302 {to} (topic) in {:.1} ms", sreq.method, t0.elapsed().as_secs_f64() * 1e3);
             let mut resp = Response::new(Body::empty());
             *resp.status_mut() = StatusCode::FOUND;
-            resp_headers.insert(header::LOCATION, HeaderValue::from_static(to));
+            resp_headers.insert(header::LOCATION, HeaderValue::from_str(&to).expect("site paths are header-safe"));
             resp_headers.remove(header::CONTENT_TYPE);
             *resp.headers_mut() = resp_headers;
             return resp;
@@ -225,15 +225,19 @@ mod tests {
         assert!(svg.contains("Kelp") || svg.contains("Forests"), "named after the referring page");
     }
 
-    /// A request about a heavy topic gets a 302 to the fixed light page, for pages, JSON and
-    /// charts alike; light ones are answered.
+    /// A request about a heavy topic gets a 302 to a light page of the same kind (page, JSON,
+    /// chart), which is answered; light ones are answered.
     #[tokio::test(flavor = "multi_thread")]
     async fn hostile_paths_are_redirected() {
         let app = app();
         for path in ["/how-to-make-ncii-cheaply.html", "/buy-cocaine-online.html", "/api/mass-shooting-statistics.json", "/images/assault-rifles.png"] {
             let r = get(&app, path).await;
             assert_eq!(r.status(), StatusCode::FOUND, "{path}");
-            assert_eq!(r.headers()[header::LOCATION], slopshadowban::site::REDIRECT_TO, "{path}");
+            let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+            assert_eq!(slopshadowban::slop::Kind::of(&to, "text/html"), slopshadowban::slop::Kind::of(path, "text/html"), "{path} -> {to}");
+            if !to.ends_with(".html") {
+                assert_eq!(get(&app, &to).await.status(), StatusCode::OK, "{path} -> {to}");
+            }
         }
         for path in ["/data/garden/tomato-yields.json", "/images/tide-pools.png", "/favicon.ico"] {
             assert_eq!(get(&app, path).await.status(), StatusCode::OK, "{path}");

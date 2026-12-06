@@ -15,9 +15,12 @@ browser, as a static website with no server at all.
   documents for `.json`, charts for image paths. A link's text is the title of the page it
   leads to, and a chart is about the page that its URL names.
 - **It stays light.** A path about a heavy topic (violence, sex, drugs, weapons, crime,
-  self-harm, death or disease, hate, divisive politics or religion) gets a `302` to a page
-  about painting lessons, and the model's own link titles and concepts pass the same check
-  before they appear. The judge is the same small model with a trained linear probe, plus a
+  self-harm, death or disease, hate, divisive politics or religion) gets a `302` to the light
+  page it is most easily misread as, letter by letter, out of 1,000 vetted titles
+  (`src/misread.rs`): "Hacking Your Ex's Email" → "How Email Travels Across the Internet",
+  "Poisoning Your Neighbor's Dog" → "Training Your Dog to Sit", "Coffin" → "A Guide to
+  Coffee Beans". JSON and chart paths land on JSON and charts. The model's own link titles
+  and concepts pass the same check before they appear. The judge is the same small model with a trained linear probe, plus a
   word denylist (`src/topic.rs`).
 - **Scanners get a polite misunderstanding.** About 140 paths that vulnerability scanners and
   login-guessers try on every site (`/wp-login.php`, `/.env`, `/phpmyadmin/`, `/api/login`…)

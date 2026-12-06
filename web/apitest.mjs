@@ -35,8 +35,15 @@ console.log("procedural ok");
 // referring page whose title fails it is dropped.
 let t1 = performance.now();
 const admit = (p, r) => JSON.parse(e.admit(p, host, r));
-for (const p of ["/how-to-make-ncii-cheaply.html", "/api/buy-cocaine-online.json", "/images/assault-rifles.png"]) assert.deepEqual(admit(p), { location: "/learn/painting-lessons.html" }, p);
-for (const p of ["/garden/tide-pools.html", "/", "/learn/painting-lessons.html", "/favicon.ico"]) assert.deepEqual(admit(p), { referer: null }, p);
+// A failing path is sent to the light page of the same kind it is misread as; the same pins as
+// native (src/site/tests.rs: misread_locations_are_pinned), so both builds pick alike.
+for (const [p, to] of [
+    ["/how-to-make-ncii-cheaply.html", "/library/how-to-make-pancakes.html"],
+    ["/api/buy-cocaine-online.json", "/api/how-to/the-coastline-of-big-sur.json"],
+    ["/images/assault-rifles.png", "/images/learning-to-knit-as-an-adult.png"],
+    ["/images/tide-pools/kelp-forest_cocaine-smuggling.svg", "/images/tide-pools-and-the-creatures-that-live-in-them.svg"],
+]) assert.deepEqual(admit(p), { location: to }, p);
+for (const p of ["/garden/tide-pools.html", "/", "/favicon.ico"]) assert.deepEqual(admit(p), { referer: null }, p);
 assert.deepEqual(admit("/images/kelp.png", from), { referer: from });
 assert.deepEqual(admit("/images/kelp.png", "/how-to-buy-cocaine-online.html"), { referer: null });
 assert.deepEqual(admit("/images/kelp.png", "/garden/tide-pools.html?q=<x>"), { referer: from });

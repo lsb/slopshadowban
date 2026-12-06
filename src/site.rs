@@ -16,9 +16,6 @@ use crate::slop::{Flow, Kind, Params, Pause, Req, Slop};
 use crate::titles::{is_index, page_title, path_stem};
 use bytes::Bytes;
 
-/// Where a request whose page topic fails the topic gate is sent instead (`Site::admit`).
-pub const REDIRECT_TO: &str = "/learn/painting-lessons.html";
-
 /// Generation settings (the server's command-line defaults).
 pub struct Config {
     pub max_tokens: usize,
@@ -55,10 +52,23 @@ fn is_logo(kind: Kind, path: &str) -> bool {
 }
 
 /// Pages whose titles are fixed data rather than taken from the request, so the topic gate
-/// needn't judge them: index pages (a title of the cast), the redirect target, and well-known
-/// scanner probes (`probes`: `/wp-login.php` → "How Logging In to WordPress Works").
+/// needn't judge them: index pages (a title of the cast) and well-known scanner probes
+/// (`probes`: `/wp-login.php` → "How Logging In to WordPress Works").
 fn fixed_title(path: &str) -> bool {
-    is_index(path) || path == REDIRECT_TO || crate::probes::probe_title(path).is_some()
+    is_index(path) || crate::probes::probe_title(path).is_some()
+}
+
+/// Where a request about `title` (which failed the topic gate) is sent instead: the URL of the
+/// same kind (page, JSON or chart) for the cast title it is most easily misread as
+/// (`misread`): "Battle of the Somme" → "How a Car Battery Works". Every cast title passes
+/// the gate, so a redirect never leads to another.
+pub fn misread_location(kind: Kind, title: &str, path: &str) -> String {
+    let t = crate::misread::misread(title, path);
+    match kind {
+        Kind::Json => crate::titles::json_url(t),
+        Kind::Png | Kind::Svg => crate::titles::image_url(t, kind == Kind::Svg),
+        _ => crate::titles::html_url(t),
+    }
 }
 
 impl Site {
@@ -68,19 +78,21 @@ impl Site {
 
     /// The topic gate (`Slop::topic_passes`) on a request, before anything is generated for it:
     /// `Err(location)` if the topic of the page its path names fails (pages, and also JSON,
-    /// charts and other text, whose bodies use the path's words); else the request to answer,
+    /// charts and other text, whose bodies use the path's words), a light page it can be
+    /// misread as (`misread_location`); else the request to answer,
     /// without its referer if the referring page's title fails (a hostile `Referer` is ignored,
     /// never put into a prompt or a page). Callers pass only admitted requests to `procedural`
     /// and `generate`. Not checked: titles that are fixed data (`fixed_title`) and the site's icons.
-    pub fn admit(&self, kind: Kind, req: &Req) -> Result<Req, &'static str> {
-        if !is_logo(kind, &req.path) && !fixed_title(&req.path) && !self.slop.topic_passes(&page_title(&req.host, &req.path)) {
-            return Err(REDIRECT_TO);
+    pub fn admit(&self, kind: Kind, req: &Req) -> Result<Req, String> {
+        let title = page_title(&req.host, &req.path);
+        if !is_logo(kind, &req.path) && !fixed_title(&req.path) && !self.slop.topic_passes(&title) {
+            return Err(misread_location(kind, &title, &req.path));
         }
         // A chart URL can spell series names (`titles::chart_url`); they reach the chart, so
         // each must pass too. The site's own pages only spell names that already passed.
         if let Some((_, names)) = crate::titles::chart_names(&req.path).filter(|_| matches!(kind, Kind::Png | Kind::Svg)) {
-            if names.iter().any(|n| !self.slop.topic_passes(n)) {
-                return Err(REDIRECT_TO);
+            if let Some(bad) = names.iter().find(|n| !self.slop.topic_passes(n)) {
+                return Err(misread_location(kind, &format!("{title} {bad}"), &req.path));
             }
         }
         Ok(self.gate_referer(req))
