@@ -198,3 +198,53 @@ role in defense mechanisms…"). f32/f16 (identical) didn't stop: 22 paragraphs,
 conclusion", cut at 2,500 tokens. FP8 b32/b16/row stopped on their own after 9–10 paragraphs.
 That's one seed each, so it says nothing about stopping behavior. This test can't tell the
 formats apart; the KL/NLL table can.
+
+---
+
+## 2026-12-05 — Step 4: FP7 (E3M3) with 8-bit block-of-8 scales; finding the sensitive matrix
+
+### Format `f7`: exactly 8 bits per weight
+- Weight: **E3M3** (sign, 3-bit exponent bias 3, 3-bit mantissa, no inf/NaN, max 30, min 1/32).
+- Scale: one **UE4M4** (unsigned, 4-bit exponent bias 15, 4-bit mantissa; its bits ≪ 6 are an
+  f16) per block of 8 weights, relative to an f32 scale per row (NVFP4-style two levels).
+- Packing: a block of 8 is 8 bytes; byte i = 7-bit weight code | (bit i of the block scale) ≪ 7.
+- NEON decode per 16 bytes (2 blocks): scales via `cmlt #0` + `and [1,2,4..128]` + 3× `addp`
+  → `shll #8`/`ushr #2`/`fcvtl`; weights via `shll #8`, `shl #1` (drops the scale bit),
+  `sshr #2`, `bic 0x6000` → f16 = value·2⁻¹² → `fcvtl`; `fmla` by scalar lane for the scale.
+- Quantizer tries the nearest scale code and its two neighbours per block, keeps least SSE.
+- Tests: E3M3/UE4M4 code tables, pack/unpack round trip, NEON == generic.
+
+### Measured: per-matrix reconstruction error (`cargo test --release --lib probe -- --ignored --nocapture`)
+Relative RMS error, every quantized matrix of KLM-1.6-Chat: f8b32 ≈ 0.024, FP8 b32 with 8-bit
+(UE4M4×row) scales ≈ 0.026, **f7 ≈ 0.019 (lowest in every matrix)**. Worst row is never much
+worse than the average. Max/median block(32) scale within a row ≤ 6.3. **There are zero all-zero
+blocks of 8 in any matrix.** (I first blamed such blocks for a regression without checking; the
+probe showed none exist. That was wrong, and the "fix" changed nothing.)
+
+### Measured: ablation by matrix group (`KLM_QUANT_ONLY` / `KLM_QUANT_EXCEPT`, rest f16)
+
+KL(f32 ‖ fmt) on the README text, 7,106 tokens:
+
+| Quantized | f8b32 | f8b32 + 8-bit scales | f7 |
+|---|---|---|---|
+| everything | 0.0100 | 0.0430 | 0.0143 |
+| `lm_head` only (tied embedding, 4160×512) | 0.0061 | **0.0363** | 0.0116 |
+| FFNs only | 0.0022 | 0.0039 | 0.0015 |
+| mixers only | 0.0016 | 0.0022 | 0.0011 |
+| n-gram projections only | 0.0001 | 0.0001 | 0.0001 |
+| **everything except `lm_head`** | 0.0040 | 0.0065 | **0.0026** (top-1 97.0%) |
+
+Conclusions (measured): the output projection dominates the end-to-end damage of every format;
+inside the network f7 is the most accurate. **Best ~8-bit config: f7 body + f16 `lm_head`**
+(≈ +4 MB vs all-f7). Mean-NLL deltas at this level are noisy (8-bit-scale FP8 measured
+*lower* NLL than f32), so KL / top-1 are the metrics to rank by.
+
+**Open (not established):** why `lm_head` is so sensitive to 8-bit scale rounding when its
+per-weight error rises only ~20% (0.0190 → 0.0227). Not yet investigated.
+
+### Speed (M5 Max, 4 threads, greedy 512 tokens, best of 3; machine load avg ≈ 4.8 during this run, all formats slower than in step 3)
+f16 3.7 ms, f8b32 4.1 ms, **f7 5.9 ms**: f7 needs the most instructions per weight
+(scale gather), and decode here is compute-bound. f7+f16-`lm_head` speed not yet measured. On
+the Pi 5, where we expect bandwidth to dominate, this needs measuring.
+
+Regex probe with all-f7 (`experiments/regex/f7.seed1.txt`): fluent, 9 paragraphs, stopped on its own.

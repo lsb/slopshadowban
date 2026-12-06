@@ -144,7 +144,23 @@ impl Default for State {
 struct Weights<'a>(SafeTensors<'a>, Format);
 
 impl Weights<'_> {
-    fn fmt(&self) -> Format {
+    /// Ablation: with KLM_QUANT_ONLY=<substring>, only matrices whose name contains it use the
+    /// requested format; with KLM_QUANT_EXCEPT=<substring>, those matrices don't. The others
+    /// use f16 (lossless for this model, measured).
+    fn fmt_for(&self, name: &str) -> Format {
+        if matches!(self.1, Format::F32 | Format::Blas) {
+            return self.1;
+        }
+        if let Ok(pat) = std::env::var("KLM_QUANT_ONLY") {
+            if !name.contains(&pat) {
+                return Format::F16;
+            }
+        }
+        if let Ok(pat) = std::env::var("KLM_QUANT_EXCEPT") {
+            if name.contains(&pat) {
+                return Format::F16;
+            }
+        }
         self.1
     }
 
@@ -166,7 +182,7 @@ impl Weights<'_> {
     }
 
     fn linear(&self, name: &str, out: usize, inp: usize) -> Result<Linear> {
-        Ok(Linear::new(self.f32(&format!("{name}.weight"), &[out, inp])?, out, inp, self.fmt()))
+        Ok(Linear::new(self.f32(&format!("{name}.weight"), &[out, inp])?, out, inp, self.fmt_for(name)))
     }
 
     fn linear_bias(&self, name: &str, out: usize, inp: usize) -> Result<Linear> {
@@ -251,7 +267,7 @@ impl Model {
         let n_bi = bigram_keys.len();
         let n_tri = trigram_keys.len();
         Ok(Model {
-            lm_head: Linear::new(embed.clone(), VOCAB, DIM, format),
+            lm_head: Linear::new(embed.clone(), VOCAB, DIM, w.fmt_for("lm_head")),
             embed,
             bigram: w.f32("memory.bigram.weight", &[n_bi + 1, NGRAM_DIM])?,
             trigram: w.f32("memory.trigram.weight", &[n_tri + 1, NGRAM_DIM])?,

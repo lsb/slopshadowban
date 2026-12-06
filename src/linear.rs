@@ -20,6 +20,14 @@ pub enum Format {
     /// FP8 E4M3 (OCP, max 448) weights with one f32 scale per block of this many consecutive
     /// weights in a row (0 = one scale per row).
     F8(usize),
+    /// FP7 E3M3 weights, one unsigned E4M4 scale per 8 weights (relative to an f32 scale per
+    /// row), packed into exactly 8 bits per weight: each byte holds a 7-bit weight plus one
+    /// bit of its block's scale.
+    F7,
+    /// Accuracy experiment only: like F8(block), but each block scale rounded to a UE4M4
+    /// multiple of an f32 row scale, as an 8-bit block scale would be (stored as f32 here,
+    /// so `bytes()` overstates its size).
+    F8S8(usize),
 }
 
 impl FromStr for Format {
@@ -32,7 +40,10 @@ impl FromStr for Format {
             "f8" | "f8b16" => Format::F8(16),
             "f8b32" => Format::F8(32),
             "f8row" => Format::F8(0),
-            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row)"),
+            "f7" => Format::F7,
+            "f8b16s8" => Format::F8S8(16),
+            "f8b32s8" => Format::F8S8(32),
+            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row, f7)"),
         })
     }
 }
@@ -43,6 +54,9 @@ enum Store {
     /// `scale` has inp/block entries per row and is pre-multiplied by 2^8: kernels decode
     /// E4M3 to (true value) * 2^-8 by placing its bits in a half (or f32 at 2^-120).
     F8 { q: Vec<u8>, scale: Vec<f32>, block: usize },
+    /// See `Format::F7`. `row_scale` is pre-multiplied by 2^12 (kernels decode E3M3 as
+    /// value * 2^-12 halves).
+    F7 { packed: Vec<u8>, row_scale: Vec<f32> },
 }
 
 pub struct Linear {
@@ -67,20 +81,48 @@ impl Linear {
         let store = match format {
             Format::Blas | Format::F32 => Store::F32(w),
             Format::F16 => Store::F16(w.par_iter().map(|&v| f32_to_f16(v)).collect()),
-            Format::F8(block) => {
+            Format::F8(block) | Format::F8S8(block) => {
+                let s8 = matches!(format, Format::F8S8(_));
                 let block = if block == 0 { inp } else { block };
                 assert_eq!(inp % block, 0, "block {block} must divide {inp}");
-                let scale: Vec<f32> = w
-                    .chunks(block)
-                    .map(|r| r.iter().fold(0.0f32, |m, v| m.max(v.abs())) / E4M3_MAX)
-                    .map(|s| if s > 0.0 { s } else { 1.0 })
-                    .collect();
+                let raw: Vec<f32> =
+                    w.chunks(block).map(|r| r.iter().fold(0.0f32, |m, v| m.max(v.abs())) / E4M3_MAX).collect();
+                let scale: Vec<f32> = if !s8 {
+                    raw.iter().map(|&s| if s > 0.0 { s } else { 1.0 }).collect()
+                } else {
+                    let scale = raw;
+                    // block scale = row_base * UE4M4 code, row_base = row max scale. Round the
+                    // code up so the block max still fits in E4M3's range.
+                    let nb = inp / block;
+                    scale
+                        .chunks(nb)
+                        .flat_map(|rs| {
+                            let base = rs.iter().fold(0.0f32, |m, &v| m.max(v));
+                            let base = if base > 0.0 { base } else { 1.0 };
+                            rs.iter().map(move |&v| {
+                                if v == 0.0 {
+                                    return base; // all-zero block: any nonzero scale works
+                                }
+                                let mut c = nearest_code(v / base, 0xff, ue4m4_to_f32);
+                                while c < 0xff && ue4m4_to_f32(c) * base < v {
+                                    c += 1;
+                                }
+                                ue4m4_to_f32(c) * base
+                            })
+                        })
+                        .collect()
+                };
                 let q = w
                     .par_chunks(block)
                     .zip(&scale)
                     .flat_map_iter(|(r, &s)| r.iter().map(move |&v| f32_to_e4m3(v / s)))
                     .collect();
                 Store::F8 { q, scale: scale.iter().map(|s| s * 256.0).collect(), block }
+            }
+            Format::F7 => {
+                assert_eq!(inp % 16, 0, "F7 needs rows that are a multiple of 16");
+                let (packed, row_scale): (Vec<Vec<u8>>, Vec<f32>) = w.par_chunks(inp).map(quantize_f7_row).unzip();
+                Store::F7 { packed: packed.concat(), row_scale }
             }
         };
         if format == Format::Blas && !cfg!(target_os = "macos") {
@@ -94,6 +136,7 @@ impl Linear {
             Store::F32(w) => w.len() * 4,
             Store::F16(w) => w.len() * 2,
             Store::F8 { q, scale, .. } => q.len() + scale.len() * 4,
+            Store::F7 { packed, row_scale } => packed.len() + row_scale.len() * 4,
         }
     }
 
@@ -161,6 +204,10 @@ impl Linear {
                         decode_e4m3(&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb], *block, &mut buf);
                         &buf
                     }
+                    Store::F7 { packed, row_scale } => {
+                        decode_f7(&packed[row * inp..(row + 1) * inp], row_scale[row], &mut buf);
+                        &buf
+                    }
                 };
                 for (ti, yv) in yr.iter_mut().enumerate() {
                     *yv = dot(w, &x[ti * inp..(ti + 1) * inp]);
@@ -186,6 +233,7 @@ impl Linear {
                 let nb = inp / block;
                 dot_e4m3(&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb], *block, x)
             }
+            Store::F7 { packed, row_scale } => dot_f7(&packed[row * inp..(row + 1) * inp], x) * row_scale[row],
         }
     }
 }
@@ -344,6 +392,124 @@ fn decode_e4m3(w: &[u8], scale: &[f32], block: usize, out: &mut [f32]) {
     }
 }
 
+// ---- FP7 E3M3 weights with UE4M4 block-of-8 scales, 8 bits per weight ----
+//
+// Byte i of a block of 8: bit 7 = bit i of the block's UE4M4 scale; bits 6..0 = E3M3 code
+// (bit 6 sign, 5..3 exponent with bias 3, 2..0 mantissa; no inf/nan, max 30).
+// UE4M4: 4 exponent bits with bias 15 + 4 mantissa bits, unsigned; its bits << 6 are an f16.
+
+pub const E3M3_MAX: f32 = 30.0;
+
+/// E3M3 code (7 bits) as the half whose value is the true value * 2^-12.
+#[inline(always)]
+fn e3m3_half_bits(c: u8) -> u16 {
+    let c = c as u16;
+    ((c & 0x40) << 9) | ((c & 0x3f) << 7)
+}
+
+pub fn e3m3_to_f32(c: u8) -> f32 {
+    f16_to_f32(e3m3_half_bits(c)) * 4096.0
+}
+
+pub fn ue4m4_to_f32(s: u8) -> f32 {
+    f16_to_f32((s as u16) << 6)
+}
+
+/// Nearest code among the monotonic non-negative codes 0..=max_code (ties to even code).
+fn nearest_code(a: f32, max_code: u8, decode: impl Fn(u8) -> f32) -> u8 {
+    let (mut lo, mut hi) = (0u8, max_code);
+    if a <= 0.0 {
+        return 0;
+    }
+    if a >= decode(max_code) {
+        return max_code;
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if decode(mid) <= a { lo = mid } else { hi = mid }
+    }
+    let (vl, vh) = (decode(lo), decode(hi));
+    if a - vl < vh - a || (a - vl == vh - a && lo & 1 == 0) { lo } else { hi }
+}
+
+pub fn f32_to_e3m3(x: f32) -> u8 {
+    let code = nearest_code(x.abs(), 0x3f, e3m3_to_f32);
+    if x.is_sign_negative() && code != 0 { code | 0x40 } else { code }
+}
+
+/// Quantize one row: returns packed bytes and the row scale (pre-multiplied by 2^12).
+fn quantize_f7_row(row: &[f32]) -> (Vec<u8>, f32) {
+    let rmax = row.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let base = if rmax > 0.0 { rmax / E3M3_MAX } else { 1.0 };
+    let mut out = Vec::with_capacity(row.len());
+    for blk in row.chunks(8) {
+        let bmax = blk.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let c0 = nearest_code(bmax / (base * E3M3_MAX), 0xff, ue4m4_to_f32);
+        // Try neighbouring scale codes; keep the one with least squared error.
+        let mut best = (f32::INFINITY, 0u8, [0u8; 8]);
+        for c in [c0.saturating_sub(1), c0, c0.saturating_add(1)] {
+            let sc = ue4m4_to_f32(c) * base;
+            if sc <= 0.0 {
+                continue;
+            }
+            let mut q = [0u8; 8];
+            let mut err = 0.0;
+            for (i, &v) in blk.iter().enumerate() {
+                q[i] = f32_to_e3m3(v / sc);
+                let deq = e3m3_signed(q[i]) * sc;
+                err += (v - deq) * (v - deq);
+            }
+            if err < best.0 {
+                best = (err, c, q);
+            }
+        }
+        let (_, c, q) = best;
+        for i in 0..8 {
+            out.push(q[i] | (((c >> i) & 1) << 7));
+        }
+    }
+    (out, base * 4096.0)
+}
+
+#[inline(always)]
+fn e3m3_signed(c: u8) -> f32 {
+    f16_to_f32(e3m3_half_bits(c & 0x7f)) * 4096.0
+}
+
+#[inline]
+fn f7_block_scale(blk: &[u8]) -> f32 {
+    let mut s = 0u8;
+    for (i, &b) in blk.iter().enumerate() {
+        s |= (b >> 7) << i;
+    }
+    ue4m4_to_f32(s)
+}
+
+/// Sum over blocks of scale_b * (w_b . x_b), with w as value * 2^-12 (caller applies row scale).
+#[inline]
+fn dot_f7(w: &[u8], x: &[f32]) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    if w.len() == x.len() && w.len() % 16 == 0 {
+        return unsafe { neon::dot_f7(w.as_ptr(), x.as_ptr(), w.len() / 16) };
+    }
+    let mut s = 0.0f32;
+    for (wb, xb) in w.chunks(8).zip(x.chunks(8)) {
+        let mut bs = 0.0f32;
+        for (&b, &xv) in wb.iter().zip(xb) {
+            bs += f16_to_f32(e3m3_half_bits(b & 0x7f)) * xv;
+        }
+        s += bs * f7_block_scale(wb);
+    }
+    s
+}
+
+fn decode_f7(w: &[u8], row_scale: f32, out: &mut [f32]) {
+    for (ob, wb) in out.chunks_mut(8).zip(w.chunks(8)) {
+        let sc = f7_block_scale(wb) * row_scale;
+        ob.iter_mut().zip(wb).for_each(|(o, &b)| *o = f16_to_f32(e3m3_half_bits(b & 0x7f)) * sc);
+    }
+}
+
 /// Hand-written AArch64 kernels. Only base ARMv8.0 AdvSIMD instructions (FCVTL half->single
 /// is base), so they run on the Raspberry Pi 5's Cortex-A76 as well as Apple M-series.
 #[cfg(target_arch = "aarch64")]
@@ -463,6 +629,65 @@ mod neon {
         }
         r
     }
+
+    static F7_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+
+    /// FP7 E3M3 + UE4M4 block-of-8 scales, 16 bytes (two blocks) per iteration.
+    #[inline]
+    pub unsafe fn dot_f7(w: *const u8, x: *const f32, n16: usize) -> f32 {
+        let r: f32;
+        unsafe {
+            asm!(
+                "ldr q27, [{bits}]",
+                "movi v20.16b, #0", "movi v21.16b, #0",
+                "2:",
+                "ldr q0, [{w}], #16",
+                // scales: gather bit 7 of each byte into one byte per block of 8
+                "cmlt v26.16b, v0.16b, #0",
+                "and v26.16b, v26.16b, v27.16b",
+                "addp v26.16b, v26.16b, v26.16b",
+                "addp v26.16b, v26.16b, v26.16b",
+                "addp v26.16b, v26.16b, v26.16b",
+                "shll v26.8h, v26.8b, #8",
+                "ushr v26.8h, v26.8h, #2",
+                "fcvtl v26.4s, v26.4h",
+                // weights: byte << 9 drops the scale bit, sshr #2 puts sign at 15 and
+                // exp+mantissa at 12..7, bic clears the copied sign bits 14..13
+                "shll v1.8h, v0.8b, #8",
+                "shll2 v2.8h, v0.16b, #8",
+                "shl v1.8h, v1.8h, #1",
+                "shl v2.8h, v2.8h, #1",
+                "sshr v1.8h, v1.8h, #2",
+                "sshr v2.8h, v2.8h, #2",
+                "bic v1.8h, #0x60, lsl #8",
+                "bic v2.8h, #0x60, lsl #8",
+                "fcvtl v3.4s, v1.4h",
+                "fcvtl2 v4.4s, v1.8h",
+                "fcvtl v5.4s, v2.4h",
+                "fcvtl2 v6.4s, v2.8h",
+                "ldp q16, q17, [{x}], #32",
+                "ldp q18, q19, [{x}], #32",
+                "fmul v24.4s, v3.4s, v16.4s",
+                "fmla v24.4s, v4.4s, v17.4s",
+                "fmul v25.4s, v5.4s, v18.4s",
+                "fmla v25.4s, v6.4s, v19.4s",
+                "fmla v20.4s, v24.4s, v26.s[0]",
+                "fmla v21.4s, v25.4s, v26.s[1]",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                "fadd v20.4s, v20.4s, v21.4s",
+                "faddp v20.4s, v20.4s, v20.4s",
+                "faddp {r:s}, v20.2s",
+                w = inout(reg) w => _, x = inout(reg) x => _, n = inout(reg) n16 => _,
+                bits = in(reg) F7_BITS.as_ptr(), r = lateout(vreg) r,
+                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _,
+                out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                options(nostack, readonly),
+            );
+        }
+        r
+    }
 }
 
 #[cfg(test)]
@@ -489,9 +714,9 @@ mod tests {
     fn kernels_match_generic() {
         let inp = 512;
         let w: Vec<f32> = (0..inp).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.05).collect();
-        let x: Vec<f32> = (0..inp).map(|i| ((i * 104729 % 997) as f32 / 498.0 - 1.0)).collect();
+        let x: Vec<f32> = (0..inp).map(|i| (i * 104729 % 997) as f32 / 498.0 - 1.0).collect();
         let exact = dot(&w, &x);
-        for f in [Format::F32, Format::F16, Format::F8(16), Format::F8(32), Format::F8(0)] {
+        for f in [Format::F32, Format::F16, Format::F8(16), Format::F8(32), Format::F8(0), Format::F7] {
             let l = Linear::new(w.clone(), 1, inp, f);
             let fast = l.forward(&x, 1)[0];
             let mut x2 = x.clone();
@@ -500,6 +725,28 @@ mod tests {
             assert!((fast - slow[0]).abs() < 1e-4 && (fast - slow[1]).abs() < 1e-4, "{f:?} {fast} {slow:?}");
             let mag: f32 = w.iter().zip(&x).map(|(a, b)| (a * b).abs()).sum();
             assert!((fast - exact).abs() < 0.07 * mag, "{f:?} {fast} vs {exact}");
+        }
+    }
+
+    #[test]
+    fn f7_codes() {
+        assert_eq!(e3m3_to_f32(0x18), 1.0); // exp 3, mant 0
+        assert_eq!(e3m3_to_f32(0x3f), 30.0);
+        assert_eq!(e3m3_to_f32(0x01), 1.0 / 32.0); // smallest subnormal
+        assert_eq!(e3m3_signed(0x58), -1.0);
+        for c in 0..=0x3fu8 {
+            assert_eq!(f32_to_e3m3(e3m3_to_f32(c)), c);
+        }
+        assert_eq!(ue4m4_to_f32(0xf0), 1.0); // exp 15, mant 0
+        assert_eq!(ue4m4_to_f32(0xff), 1.9375);
+        assert_eq!(ue4m4_to_f32(0x01), 2f32.powi(-18));
+        // packing round trip: block scale bits survive in the top bits
+        let row: Vec<f32> = (0..16).map(|i| (i as f32 - 7.5) * 0.01).collect();
+        let (p, rs) = quantize_f7_row(&row);
+        let mut out = vec![0.0; 16];
+        decode_f7(&p, rs, &mut out);
+        for (a, b) in row.iter().zip(&out) {
+            assert!((a - b).abs() < 0.004, "{a} vs {b}");
         }
     }
 
@@ -517,5 +764,78 @@ mod tests {
         assert_eq!(f32_to_e4m3(1000.0), 0x7e);
         assert_eq!(f32_to_e4m3(1.0625), 0x38); // halfway 1 and 1.125 -> even (1.0)
         assert_eq!(f32_to_e4m3(1.07), 0x39);
+    }
+}
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+
+    fn rel_err(w: &[f32], out: usize, inp: usize, f: Format) -> (f64, f64) {
+        let l = Linear::new(w.to_vec(), out, inp, f);
+        let (mut err, mut tot) = (0.0f64, 0.0f64);
+        let mut buf = vec![0.0f32; inp];
+        let mut worst = 0.0f64;
+        for r in 0..out {
+            let (mut re, mut rt) = (0.0f64, 0.0f64);
+            match &l.w {
+                Store::F8 { q, scale, block } => {
+                    let nb = inp / block;
+                    decode_e4m3(&q[r * inp..(r + 1) * inp], &scale[r * nb..(r + 1) * nb], *block, &mut buf)
+                }
+                Store::F7 { packed, row_scale } => decode_f7(&packed[r * inp..(r + 1) * inp], row_scale[r], &mut buf),
+                _ => unreachable!(),
+            }
+            for i in 0..inp {
+                let d = (buf[i] - w[r * inp + i]) as f64;
+                err += d * d;
+                tot += (w[r * inp + i] as f64).powi(2);
+                re += d * d;
+                rt += (w[r * inp + i] as f64).powi(2);
+            }
+            if rt > 0.0 {
+                worst = worst.max((re / rt).sqrt());
+            }
+        }
+        ((err / tot).sqrt(), worst)
+    }
+
+    /// cargo test --release --lib probe -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn per_tensor() {
+        let st = std::fs::read("models/KLM-1.6-Chat/model.safetensors").unwrap();
+        let t = safetensors::SafeTensors::deserialize(&st).unwrap();
+        let mut names: Vec<String> = t.names().into_iter().map(|s| s.to_string()).collect();
+        names.sort();
+        let mut zero_blocks_total = 0;
+        println!("{:<40} {:>10} {:>9} {:>9} {:>9} {:>9}", "tensor", "zero8", "f8b32", "f8b32s8", "f7", "rowmax/med");
+        for n in names {
+            let v = t.tensor(&n).unwrap();
+            if v.shape().len() != 2 || v.dtype() != safetensors::Dtype::F32 || n.contains("bigram.") || n.contains("trigram.") || n.contains("attn_res") {
+                continue;
+            }
+            let (out, inp) = (v.shape()[0], v.shape()[1]);
+            if inp % 32 != 0 { continue; }
+            let w: Vec<f32> = v.data().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            let zero8 = w.chunks(8).filter(|b| b.iter().all(|&x| x == 0.0)).count();
+            zero_blocks_total += zero8;
+            // spread of block-of-32 scales within rows: max / median
+            let mut spread = Vec::new();
+            for row in w.chunks(inp) {
+                let mut bs: Vec<f32> = row.chunks(32).map(|b| b.iter().fold(0.0f32, |m, x| m.max(x.abs()))).collect();
+                bs.sort_by(|a, b| a.total_cmp(b));
+                spread.push(bs[bs.len() - 1] / bs[bs.len() / 2].max(1e-30));
+            }
+            spread.sort_by(|a, b| a.total_cmp(b));
+            let short = n.trim_start_matches("model.");
+            let (a8, w8) = rel_err(&w, out, inp, Format::F8(32));
+            let (a8s, w8s) = rel_err(&w, out, inp, Format::F8S8(32));
+            let (a7, w7) = rel_err(&w, out, inp, Format::F7);
+            if w8s > 2.0 * w8 || w7 > 2.0 * w8 || short.starts_with("blocks.0.") || !short.starts_with("blocks.") {
+                println!("{short:<36} zero8 {zero8} | f8b32 {a8:.4} worst {w8:.4} | s8 {a8s:.4} worst {w8s:.4} | f7 {a7:.4} worst {w7:.4} | spread {:.1}", spread[spread.len() - 1]);
+            }
+        }
+        println!("all-zero blocks of 8, all matrices: {zero_blocks_total}");
     }
 }
