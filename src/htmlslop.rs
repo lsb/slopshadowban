@@ -528,7 +528,7 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
     // swaps in the wasm-drawn image before a lazy image is fetched (an eager one would ask the
     // static host, which has no such file).
     let mut out = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{t} | {host}</title>\n<link rel=\"stylesheet\" href=\"{STYLESHEET}\">\n</head>\n<body class=\"bg-body-tertiary\">\n\
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{t} | {host}</title>\n<link rel=\"stylesheet\" href=\"{STYLESHEET}\">\n{LAYOUT_CSS}\n</head>\n<body class=\"bg-body-tertiary\">\n\
 <header class=\"navbar navbar-expand bg-dark shadow-sm\" data-bs-theme=\"dark\">\n<div class=\"container-xl flex-wrap\">\n\
 <a class=\"navbar-brand fw-semibold d-flex align-items-center gap-2\" href=\"/\"><img src=\"/apple-touch-icon.png\" alt=\"\" width=\"32\" height=\"32\" loading=\"lazy\" class=\"rounded\">{host}</a>\n\
 <nav class=\"col-12 col-lg-auto overflow-x-auto\" aria-label=\"Site\"><ul class=\"navbar-nav text-nowrap\">\n"
@@ -576,16 +576,23 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
         out.push_str(&format!("<li class=\"breadcrumb-item active\" aria-current=\"page\">{t}</li>\n"));
     }
     out.push_str(&format!(
-        "</ol></nav>\n<article class=\"bg-body border rounded-3 shadow-sm p-3 p-sm-4 p-lg-5 overflow-hidden\">\n<h1 class=\"display-5 fw-bold mb-4\">{t}</h1>\n"
+        "</ol></nav>\n<article class=\"bg-body border rounded-3 shadow-sm p-3 p-sm-4 p-lg-5\">\n<h1 class=\"display-5 fw-bold mb-4\">{t}</h1>\n<div class=\"slop-columns\">\n<div class=\"slop-opening\">\n"
     ));
     out
 }
 
-/// The sidebar's start, after the article's opening paragraph: floated right on wide screens
-/// (the article's text flows beside it, as beside a Wikipedia infobox; nothing already shown
-/// moves), between the opening and the rest on narrow ones. Then the first card's list.
+/// The page's only CSS of its own (Bootstrap has no grid-placement classes): on wide screens
+/// the article is a two-column grid whose right column, the sidebar, spans both rows, so the
+/// opening (row 1) and the rest (row 2) are on the left whatever order they arrive in. The
+/// HTML streams in the order it is written (opening, sidebar, rest; see `render_page`), and
+/// nothing moves: the columns exist before their content. On narrow screens the three just
+/// stack. (Step 18c; floats before it put the sidebar's top below the opening.)
+pub const LAYOUT_CSS: &str = "<style>@media (min-width:992px){.slop-columns{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);grid-template-rows:auto 1fr;column-gap:3rem}.slop-opening{grid-area:1/1}.slop-columns>aside{grid-area:1/2/3/3}.slop-rest{grid-area:2/1}}</style>";
+
+/// The sidebar's start, after the article's opening: the right column (wide screens) or
+/// between the opening and the rest (narrow). Then the first card's list.
 pub fn side_start() -> String {
-    let mut out = String::from("<aside class=\"float-lg-end col-lg-4 ms-lg-4 mb-4\">\n");
+    let mut out = String::from("</div>\n<aside class=\"my-4 my-lg-0\">\n");
     card(&mut out, "Related articles");
     out.push_str("<ol class=\"list-group list-group-flush list-group-numbered\">\n");
     out
@@ -638,15 +645,16 @@ pub fn frame_side_end(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng
         html.push_str("</p>\n");
         out.push_str(&weaver.push(&html));
     }
-    out.push_str("</div>\n</section>\n</aside>\n");
+    out.push_str("</div>\n</section>\n</aside>\n<div class=\"slop-rest\">\n");
     out
 }
 
-/// Everything after the article text: figures (below the sidebar too), then the footer.
+/// Everything after the article text: figures (full width, below the sidebar too), then the
+/// footer.
 pub fn frame_tail(weaver: &mut LinkWeaver, rng: &mut Rng, host: &str) -> String {
     // Figures, chosen like links: this page's own chart (titled with this page's title, its
     // series named after this page's concepts), then the chart of one concept it links to.
-    let mut out = String::from("<div class=\"clearfix\"></div>\n");
+    let mut out = String::from("</div>\n</div>\n"); // .slop-rest, .slop-columns
     let mut figs = vec![(weaver.title.clone(), None)];
     if !weaver.concepts.is_empty() {
         let c = rng.pick(&weaver.concepts).clone();

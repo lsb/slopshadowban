@@ -74,7 +74,8 @@ fn frame_links_the_stylesheet_and_is_balanced() {
     w.related = vec!["Roman Roads".into()];
     let side = side_start() + &related_item("Roman Roads") + SIDE_SEE_ALSO + &concept_item("Rome") + &concept_item("Tiber")
         + &frame_side_end(&mut w, &SnippetPool::builtin(10), &mut Rng::new(1));
-    assert!(side.contains(">See also</h2>") && side.contains(">Rome</a>") && side.contains("float-lg-end"), "{side}");
+    assert!(side.contains(">See also</h2>") && side.contains(">Rome</a>") && side.contains("<aside") && side.ends_with("<div class=\"slop-rest\">\n"), "{side}");
+    assert!(head.contains(LAYOUT_CSS) && head.ends_with("<div class=\"slop-columns\">\n<div class=\"slop-opening\">\n"), "{head}");
     let tail = frame_tail(&mut w, &mut Rng::new(1), "example.com");
     assert!(tail.ends_with("</html>\n"), "{tail}");
     assert_eq!(tail.matches("<figure").count(), 2);

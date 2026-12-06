@@ -1327,3 +1327,24 @@ Bug on the way: the observer saw the placeholder's own insertion as an `<aside>`
 directly after the h1 (top 254 px); links streamed into it after the move (3 → 31); the
 opening paragraph's width 902 px before and after (no re-wrap); the rest of the article after
 it. `docs/screenshots/page-top.png` updated.
+
+### 18c. CSS grid instead of floats + a JavaScript move
+
+User: "Surely modern html and css has ways of serving the same page without it jumping around,
+why are we using floats instead of flexbox". Flexbox can't do it: the HTML streams in the
+order it is written (opening, sidebar, rest), and in a flex row the opening and the rest are
+separate boxes, so the rest would start below the taller of opening and sidebar. Floats let
+text flow beside the sidebar but start it where it is in the HTML (after the opening), hence
+18b's placeholder-and-move in JavaScript. CSS Grid places items by row and column regardless
+of source order: on wide screens `.slop-columns` has columns 2fr 1fr and rows `auto 1fr`; the
+opening is (1,1), the rest (2,1), the `<aside>` spans rows 1–2 of column 2 (an item spanning a
+flexible row doesn't size the auto row, so the rest starts right under the opening). The
+columns exist before their content, so nothing moves; no JavaScript; server pages get it too.
+Cost: the first CSS of our own (Bootstrap has no grid-placement classes): `LAYOUT_CSS`, a
+~330-byte `<style>` in each page's head. 18b's placeholder/move code in shell.js and the
+float classes are deleted (commit 8ea3fa0 has them).
+Safari, 1024 px wide: the opening's width 570 px and top 254 px before and after the sidebar
+arrived; the sidebar's top 254 px (level with the opening), 48 px to its right; the rest's top
+= the opening's bottom (486 px), same left and width. 400 px wide: grid off (`display:
+block`), opening → sidebar → rest stacked at full width, no horizontal overflow. 30 tests,
+`apitest.mjs` ALL OK. `docs/screenshots/page-top.png` updated.
