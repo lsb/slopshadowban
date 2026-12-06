@@ -734,7 +734,7 @@ fn blue_noise() -> &'static [u16] {
         let (mut on, mut energy) = (vec![false; n], vec![0.0f32; n]);
         let mut count = 0;
         while count < n / 10 {
-            let p = rng.next() as usize % n;
+            let p = rng.below(n);
             if !on[p] {
                 on[p] = true;
                 splat(&mut energy, p, 1.0);

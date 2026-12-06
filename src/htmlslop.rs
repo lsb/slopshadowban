@@ -123,7 +123,7 @@ impl<'a> LinkWeaver<'a> {
             hits = self.related.iter().filter(|t| mentions(t, w)).collect();
         }
         let t = if !hits.is_empty() {
-            hits[self.rng.next() as usize % hits.len()].clone()
+            hits[self.rng.below(hits.len())].clone()
         } else if let Some(t) = self.titles.about(w, &mut self.rng) {
             t
         } else {
@@ -468,7 +468,7 @@ impl SnippetPool {
             if v.len() < self.cap {
                 v.push(p.clone());
             } else {
-                let i = rng.next() as usize % v.len();
+                let i = rng.below(v.len());
                 v[i] = p.clone();
             }
         }
@@ -479,7 +479,7 @@ impl SnippetPool {
         if v.is_empty() {
             return Vec::new();
         }
-        (0..n).map(|_| v[rng.next() as usize % v.len()].clone()).collect()
+        (0..n).map(|_| v[rng.below(v.len())].clone()).collect()
     }
 
     pub fn len(&self) -> usize {

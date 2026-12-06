@@ -1028,3 +1028,16 @@ read the web code. Its findings, each re-checked here before and after the fix:
 
 After the fixes: `web/apitest.mjs` ALL OK, `web/check.mjs` ALL OK, JSON view still valid JSON
 with 120 links.
+
+### 14h. The browser build served different JSON and charts than the server (32-bit `usize`)
+
+Reported in passing by the size-reduction agent; checked here: for the same URL and host on a
+fresh site, wasm `procedural()` vs the server's saved bodies: 8 of 8 charts (PNG and SVG) and
+2 of 2 JSON documents differed (e.g. first key `"clarify"` vs `"tips"`). Cause, found by diffing
+then grepping: `rng.next() as usize % n` in 7 places (jsonslop, titles, htmlslop, imgslop):
+wasm32's `usize` is 32 bits, so the u64 was truncated before the modulo. Fix: `Rng::below(n)`
+(modulo in u64, then cast), used everywhere. After: all 10 identical to the server's; native
+unchanged (charts/icons/JSON and slopbench outputs byte-identical to the baseline). Pinned:
+`site::tests::procedural_bodies_are_pinned` (native) and `web/apitest.mjs` (wasm) assert the
+same FNV-1a hashes of one JSON document and one SVG chart (= the old server's bytes).
+Model-written pages still differ between builds for the same seed (int8 rounding; 14a).

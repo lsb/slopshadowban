@@ -202,7 +202,7 @@ impl Titles {
             g.list.len() - 1
         } else {
             // Replace a random entry and drop it from the indexes.
-            let i = rng.next() as usize % g.list.len();
+            let i = rng.below(g.list.len());
             let old = std::mem::replace(&mut g.list[i], title.to_string());
             g.listed.remove(&slugify(&old));
             for w in words_of(&old) {
@@ -274,7 +274,7 @@ impl Titles {
 
     pub fn pick(&self, rng: &mut Rng) -> Option<String> {
         let g = self.inner.lock().unwrap();
-        (!g.list.is_empty()).then(|| g.list[rng.next() as usize % g.list.len()].clone())
+        (!g.list.is_empty()).then(|| g.list[rng.below(g.list.len())].clone())
     }
 
     /// A stored title containing `word`, if there is one.
@@ -282,7 +282,7 @@ impl Titles {
         let w = word.to_ascii_lowercase();
         let g = self.inner.lock().unwrap();
         let v = g.by_word.get(&w)?;
-        Some(g.list[v[rng.next() as usize % v.len()] as usize].clone())
+        Some(g.list[v[rng.below(v.len())] as usize].clone())
     }
 }
 

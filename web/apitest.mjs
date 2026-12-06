@@ -21,6 +21,10 @@ assert.ok(new TextDecoder().decode(e.procedural("/images/roman-aqueducts.svg", h
 assert.deepEqual([...e.procedural("/favicon.ico", host).slice(0, 4)], [0, 0, 1, 0]);
 assert.equal(e.procedural("/a.html", host), undefined);
 assert.equal(Engine.content_type("/a/b.json"), "application/json");
+// Same bytes as the server: src/site/tests.rs pins the native build to these FNV-1a hashes.
+const fnv = (bytes) => bytes.reduce((h, b) => BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n), 0xcbf29ce484222325n);
+assert.equal(fnv(e.procedural("/data/weather/stations.json", host)), 0x638f0705280506fen);
+assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host)), 0xb12dd512954e2f46n);
 console.log("procedural ok");
 
 // A page: streamed in pieces, complete, linked; the event loop keeps running meanwhile.

@@ -90,3 +90,6 @@ impl Site {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

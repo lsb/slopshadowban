@@ -28,8 +28,13 @@ impl Rng {
     pub fn chance(&mut self, p: f64) -> bool {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64 * 1.0 < p
     }
+    /// Uniform in 0..n. The modulo is taken in u64: `next() as usize % n` truncates to 32 bits
+    /// first in the browser build (wasm32), picking differently from the server (step 14).
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
     pub fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
-        &v[self.next() as usize % v.len()]
+        &v[self.below(v.len())]
     }
 }
 
