@@ -4,7 +4,7 @@
 use anyhow::Result;
 use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
-use slopshadowban::htmlslop::LinkWeaver;
+use slopshadowban::htmlslop::{LinkWeaver, SnippetPool, render_page};
 use slopshadowban::slop::{Flow, Kind, Params, Req, Slop};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -104,6 +104,7 @@ fn main() -> Result<()> {
     let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
     let words = Words::builtin();
     let slop = Slop::new(model, tok)?;
+    let pool = SnippetPool::builtin(400);
     let run = format!("{variant}-min{min_tokens}-json{json_mode}");
     let out = std::path::Path::new(&out_dir).join(&run);
     std::fs::create_dir_all(&out)?;
@@ -114,7 +115,14 @@ fn main() -> Result<()> {
         let kind = Kind::of(path, accept);
         let mut text = String::new();
         let t0 = Instant::now();
-        let (tokens, secs) = if kind == Kind::Json && json_mode == "code" {
+        let (tokens, secs) = if kind == Kind::Html && variant.as_str() >= "v3" {
+            let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
+            let (s, _links) = render_page(&slop, &variant, &req, &p, &words, &pool, 0.12, &mut |piece| {
+                text.push_str(piece);
+                true
+            })?;
+            (s.tokens, s.secs)
+        } else if kind == Kind::Json && json_mode == "code" {
             text = JsonSlop::new(&words, &req.host, path, 16_000).generate();
             (0, t0.elapsed().as_secs_f64())
         } else {

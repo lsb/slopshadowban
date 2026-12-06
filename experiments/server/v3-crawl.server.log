@@ -1,0 +1,6 @@
+loaded models/KLM-1.6-Chat/model.i8b128.safetensors in 4.8 ms (102.5 MB weights, mapped: true), 4 threads, prompt v3
+listening on http://127.0.0.1:8080
+#1 127.0.0.1:57598 GET / -> HTML: prompt 115 tok, 897 tok in 2.44s (2.7 ms/tok), 93 links, pool 95
+#2 127.0.0.1:57599 GET /activity/regular-both.html -> HTML: prompt 118 tok, 1024 tok in 4.03s (3.9 ms/tok), 105 links, pool 104
+#3 127.0.0.1:57600 GET /api/maintain/analyzing-seasoned.json -> JSON (code): 22024 bytes in 0.28 ms
+#4 127.0.0.1:57601 GET /data/interactive-geometric-analyzing-personal-flow.json -> JSON (code): 20312 bytes in 0.26 ms

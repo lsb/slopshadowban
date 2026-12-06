@@ -3,6 +3,7 @@
 //! the server closes the page with link lists.
 
 use crate::jsonslop::{Rng, Words, hash};
+use crate::slop::{Flow, Kind, Params, Req, Slop, Stats};
 
 /// Words too bland to link or to build URLs from.
 const BLAND: &[&str] = &[
@@ -74,7 +75,7 @@ impl<'a> LinkWeaver<'a> {
         }
     }
 
-    fn topical(&mut self) -> String {
+    pub fn topical(&mut self) -> String {
         if self.page.len() > 8 && self.rng.chance(0.6) {
             self.rng.pick(&self.page).clone()
         } else {
@@ -210,4 +211,384 @@ mod tests {
         assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How To Train");
         assert_eq!(title_from_path("/"), "Home");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// v3: the model writes Markdown; code renders it into a page frame and glues on more text.
+
+fn escape(c: char, out: &mut String) {
+    match c {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        _ => out.push(c),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Block {
+    None,
+    Para,
+    List(bool), // ordered?
+    Pre,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Line {
+    /// Collecting the first characters of a line to decide what it is.
+    Start,
+    Text,
+    Heading(u8),
+    Item,
+    PreLine,
+    /// Skip the rest of the line (e.g. a repeated title).
+    Skip,
+}
+
+/// Streaming Markdown → HTML for the subset chat models write: `#`/`##`/`###` headings,
+/// paragraphs, `-`/`*`/`1.` list items, ``` fences, **bold**. All text is HTML-escaped.
+/// Also collects finished paragraphs (plain text) for the snippet pool.
+pub struct MdRenderer {
+    block: Block,
+    line: Line,
+    start: String,
+    star: bool,
+    bold: bool,
+    seen_block: bool,
+    para_text: String,
+    pub paragraphs: Vec<String>,
+}
+
+impl Default for MdRenderer {
+    fn default() -> Self {
+        MdRenderer {
+            block: Block::None,
+            line: Line::Start,
+            start: String::new(),
+            star: false,
+            bold: false,
+            seen_block: false,
+            para_text: String::new(),
+            paragraphs: Vec::new(),
+        }
+    }
+}
+
+impl MdRenderer {
+    fn close_block(&mut self, out: &mut String) {
+        match self.block {
+            Block::Para => {
+                out.push_str("</p>\n");
+                let p = std::mem::take(&mut self.para_text);
+                if p.len() >= 200 {
+                    self.paragraphs.push(p.trim().to_string());
+                }
+            }
+            Block::List(false) => out.push_str("</ul>\n"),
+            Block::List(true) => out.push_str("</ol>\n"),
+            Block::Pre => out.push_str("</code></pre>\n"),
+            Block::None => {}
+        }
+        self.block = Block::None;
+    }
+
+    fn open(&mut self, b: Block, out: &mut String) {
+        if self.block != b {
+            self.close_block(out);
+            match b {
+                Block::Para => out.push_str("<p>"),
+                Block::List(false) => out.push_str("<ul>\n"),
+                Block::List(true) => out.push_str("<ol>\n"),
+                Block::Pre => out.push_str("<pre><code>"),
+                Block::None => {}
+            }
+            self.block = b;
+        } else if b == Block::Para {
+            out.push(' '); // a soft line break inside a paragraph
+            self.para_text.push(' ');
+        }
+    }
+
+    /// Decide what the line is once its start is known; returns false if more chars are needed.
+    fn decide(&mut self, out: &mut String, at_eol: bool) -> bool {
+        let s = self.start.trim_start().to_string();
+        if !at_eol && s.len() < 4 && !s.is_empty() && s.chars().all(|c| matches!(c, '#' | '-' | '*' | '`' | '0'..='9' | '.' | ' ')) {
+            return false;
+        }
+        if s.is_empty() && !at_eol {
+            return false;
+        }
+        let first_block = !self.seen_block;
+        self.seen_block = true;
+        let mut rest = String::new();
+        if self.block == Block::Pre {
+            if s.starts_with("```") {
+                self.close_block(out);
+                self.line = Line::Skip;
+            } else {
+                self.line = Line::PreLine;
+                rest = self.start.clone();
+            }
+        } else if s.starts_with("```") {
+            self.open(Block::Pre, out);
+            self.line = Line::Skip;
+        } else if let Some(h) = s.strip_prefix('#') {
+            let level = 1 + h.chars().take_while(|&c| c == '#').count() as u8;
+            if first_block && level == 1 {
+                self.line = Line::Skip; // the frame already has the <h1>
+            } else {
+                self.close_block(out);
+                let tag = if level <= 2 { 2 } else { 3 };
+                out.push_str(&format!("<h{tag}>"));
+                self.line = Line::Heading(tag);
+                rest = h.trim_start_matches('#').trim_start().to_string();
+            }
+        } else if let Some(r) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")).or_else(|| s.strip_prefix("• ")) {
+            self.open(Block::List(false), out);
+            out.push_str("<li>");
+            self.line = Line::Item;
+            rest = r.to_string();
+        } else if let Some((num, r)) = s.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
+            let _ = num;
+            self.open(Block::List(true), out);
+            out.push_str("<li>");
+            self.line = Line::Item;
+            rest = r.to_string();
+        } else if s.is_empty() {
+            self.close_block(out);
+            self.line = Line::Skip;
+        } else {
+            self.open(Block::Para, out);
+            self.line = Line::Text;
+            rest = s;
+        }
+        self.start.clear();
+        for c in rest.chars() {
+            self.inline(c, out);
+        }
+        true
+    }
+
+    fn inline(&mut self, c: char, out: &mut String) {
+        if self.line == Line::Skip {
+            return;
+        }
+        if self.line == Line::PreLine {
+            escape(c, out);
+            return;
+        }
+        if c == '*' {
+            if self.star {
+                self.star = false;
+                self.bold = !self.bold;
+                out.push_str(if self.bold { "<strong>" } else { "</strong>" });
+            } else {
+                self.star = true;
+            }
+            return;
+        }
+        if self.star {
+            self.star = false; // a lone '*' (emphasis): drop it
+        }
+        escape(c, out);
+        if self.line == Line::Text {
+            self.para_text.push(c);
+        }
+    }
+
+    fn end_line(&mut self, out: &mut String) {
+        if self.line == Line::Start {
+            self.decide(out, true);
+        }
+        if self.bold {
+            out.push_str("</strong>");
+            self.bold = false;
+        }
+        self.star = false;
+        match self.line {
+            Line::Heading(t) => out.push_str(&format!("</h{t}>\n")),
+            Line::Item => out.push_str("</li>\n"),
+            Line::PreLine => out.push('\n'),
+            _ => {}
+        }
+        self.line = Line::Start;
+    }
+
+    pub fn push(&mut self, text: &str) -> String {
+        let mut out = String::new();
+        for c in text.chars() {
+            if c == '\n' {
+                self.end_line(&mut out);
+                continue;
+            }
+            if self.line == Line::Start {
+                self.start.push(c);
+                self.decide(&mut out, false);
+            } else {
+                self.inline(c, &mut out);
+            }
+        }
+        out
+    }
+
+    pub fn finish(&mut self) -> String {
+        let mut out = String::new();
+        if self.line != Line::Start || !self.start.is_empty() {
+            self.end_line(&mut out);
+        }
+        self.close_block(&mut out);
+        out
+    }
+}
+
+/// Paragraphs of text to glue into pages (harvested from earlier generations; grows at runtime).
+pub struct SnippetPool {
+    inner: std::sync::Mutex<Vec<String>>,
+    cap: usize,
+}
+
+impl SnippetPool {
+    pub fn builtin(cap: usize) -> Self {
+        let v: Vec<String> =
+            include_str!("../assets/snippets.txt").split("\n\n").map(str::trim).filter(|s| s.len() >= 200).map(str::to_string).collect();
+        SnippetPool { inner: std::sync::Mutex::new(v), cap }
+    }
+
+    pub fn add(&self, ps: &[String], rng: &mut Rng) {
+        let mut v = self.inner.lock().unwrap();
+        for p in ps {
+            if v.len() < self.cap {
+                v.push(p.clone());
+            } else {
+                let i = rng.next() as usize % v.len();
+                v[i] = p.clone();
+            }
+        }
+    }
+
+    pub fn sample(&self, n: usize, rng: &mut Rng) -> Vec<String> {
+        let v = self.inner.lock().unwrap();
+        if v.is_empty() {
+            return Vec::new();
+        }
+        (0..n).map(|_| v[rng.next() as usize % v.len()].clone()).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().len()
+    }
+}
+
+fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool, out: &mut String) {
+    for _ in 0..n {
+        let (w, t) = (weaver.topical(), weaver.topical());
+        let url = weaver.url_for(&w, json);
+        let label = if json { url.clone() } else { title_from_path(&format!("/{w}-{t}")) };
+        out.push_str(&format!("<li><a href=\"{url}\">{label}</a></li>\n"));
+        weaver.links += 1;
+    }
+}
+
+/// Everything before the article text: head, header with navigation, breadcrumbs, <h1>.
+pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) -> String {
+    let mut out = format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{title} | {host}</title>\n</head>\n<body>\n<header>\n<a href=\"/\">{host}</a>\n<nav><ul>\n"
+    );
+    link_list(weaver, 7, false, &mut out);
+    out.push_str("</ul></nav>\n</header>\n<nav class=\"breadcrumbs\"><a href=\"/\">Home</a>");
+    let segs: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
+    let mut acc = String::new();
+    for (i, s) in segs.iter().enumerate() {
+        acc.push('/');
+        acc.push_str(s);
+        if i + 1 < segs.len() {
+            out.push_str(&format!(" › <a href=\"{acc}/\">{}</a>", title_from_path(&format!("/{s}"))));
+            weaver.links += 1;
+        }
+    }
+    out.push_str(&format!("</nav>\n<main>\n<article>\n<h1>{title}</h1>\n"));
+    out
+}
+
+/// Everything after the article: sidebar with links and glued-on snippets, footer.
+pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, host: &str) -> String {
+    let mut out = String::from("</article>\n<aside>\n<h2>Popular</h2>\n<ul>\n");
+    link_list(weaver, 8, false, &mut out);
+    out.push_str("</ul>\n<h2>Datasets</h2>\n<ul>\n");
+    link_list(weaver, 5, true, &mut out);
+    out.push_str("</ul>\n<h2>From around the site</h2>\n");
+    for s in pool.sample(3, rng) {
+        let mut html = String::from("<p>");
+        for c in s.chars() {
+            escape(c, &mut html);
+        }
+        html.push_str("</p>\n");
+        out.push_str(&weaver.push(&html));
+    }
+    out.push_str("</aside>\n</main>\n<footer>\n");
+    for heading in ["Explore", "Resources", "Community", "Data"] {
+        out.push_str(&format!("<section><h3>{heading}</h3><ul>\n"));
+        link_list(weaver, 6, heading == "Data", &mut out);
+        out.push_str("</ul></section>\n");
+    }
+    out.push_str(&format!("<p>&copy; {host}</p>\n</footer>\n</body>\n</html>\n"));
+    out
+}
+
+#[cfg(test)]
+mod md_tests {
+    use super::*;
+
+    fn render(s: &str, chunk: usize) -> String {
+        let mut r = MdRenderer::default();
+        let mut out = String::new();
+        let chars: Vec<char> = s.chars().collect();
+        for c in chars.chunks(chunk) {
+            out += &r.push(&c.iter().collect::<String>());
+        }
+        out + &r.finish()
+    }
+
+    #[test]
+    fn markdown_subset() {
+        let md = "# Title\n\nIntro with **bold** & <tags>.\nSecond line.\n\n## Section\n- one\n- two\n\n1. first\n2. second\n\n```\ncode <x>\n```\nEnd";
+        let want = "<p>Intro with <strong>bold</strong> &amp; &lt;tags&gt;. Second line.</p>\n<h2>Section</h2>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol>\n<li>first</li>\n<li>second</li>\n</ol>\n<pre><code>code &lt;x&gt;\n</code></pre>\n<p>End</p>\n";
+        for chunk in [1, 2, 3, 7, 1000] {
+            assert_eq!(render(md, chunk), want, "chunk {chunk}");
+        }
+    }
+}
+
+/// A whole v3 page: frame head (sent immediately), the model's Markdown rendered and woven
+/// with links as it streams, then sidebar/footer with glued-on snippets. `sink` returns false
+/// when the client is gone. Finished paragraphs go into the pool.
+#[allow(clippy::too_many_arguments)]
+pub fn render_page(
+    slop: &Slop,
+    variant: &str,
+    req: &Req,
+    params: &Params,
+    words: &Words,
+    pool: &SnippetPool,
+    link_rate: f64,
+    sink: &mut dyn FnMut(&str) -> bool,
+) -> anyhow::Result<(Stats, usize)> {
+    let title = title_from_path(&req.path);
+    let mut weaver = LinkWeaver::new(words, &req.host, &req.path, link_rate);
+    let mut rng = Rng::new(hash(&req.path) ^ params.seed.rotate_left(29));
+    if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
+        return Ok((Stats { disconnected: true, ..Default::default() }, weaver.links));
+    }
+    let mut md = MdRenderer::default();
+    let mut stats = slop.respond(variant, req, Kind::Html, params, &mut |piece| {
+        let woven = weaver.push(&md.push(piece));
+        if woven.is_empty() || sink(&woven) { Flow::Go } else { Flow::Gone }
+    })?;
+    if !stats.disconnected {
+        let rest = weaver.push(&md.finish());
+        let tail = frame_tail(&mut weaver, pool, &mut rng, &req.host);
+        stats.disconnected = !sink(&rest) || !sink(&tail);
+        pool.add(&md.paragraphs, &mut rng);
+    }
+    Ok((stats, weaver.links))
 }

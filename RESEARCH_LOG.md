@@ -433,3 +433,41 @@ Findings (measured / observed in outputs):
 - Remaining v2 problems: stray structure (`</blade>`, `<script>`, a second `<head>`/`<title>`
   mid-page), meta-narration ("The 'About' page provides…", `<!-- Example page content -->`).
   → next (user's suggestion): the model writes *text only*; code assembles the page.
+
+### v3 (user's suggestion): the model writes text only; code assembles the page
+
+- Prompt v3: "You are a writer for {host}. You write long, detailed articles in Markdown…
+  never HTML." User: `Write the article "{title}".` Tokens containing `<` or `>` are masked
+  (text only); end-of-turn masked for the first 400 tokens.
+- `MdRenderer`: streaming, char-level Markdown subset → HTML (headings, paragraphs, lists,
+  fences, **bold**), all text escaped; a leading `# title` is dropped (the frame has the h1).
+  Test: identical output for chunk sizes 1/2/3/7/1000.
+- Page frame (code): header + 7-link nav, breadcrumbs, article, sidebar (8 popular links,
+  5 dataset .json links, 3 glued-on paragraphs from a `SnippetPool`), 4-column link footer.
+  Link weaver at 12% over the article and the snippets.
+- `SnippetPool`: seeded from 90 paragraphs of earlier model output (`assets/snippets.txt`,
+  `scripts/harvest_snippets.py`); new article paragraphs (≥ 200 chars) are added at runtime.
+
+slopbench v3, min 400 tokens (vs v2 + min 400):
+
+| page | tokens | links | .json links | visible words | bytes |
+|---|---|---|---|---|---|
+| / | 915 | 90 | 19 | 787 | 11.2 KB |
+| /about | 599 | 81 | 22 | 599 | 9.3 KB |
+| sourdough | 1024 | 89 | 22 | 869 | 11.2 KB |
+| garden-tools | 1024 | 109 | 26 | 868 | 12.3 KB |
+| /wp-login.php | 1024 | 98 | 19 | 871 | 12.0 KB |
+| roman-aqueducts | 954 | 99 | 24 | 889 | 12.0 KB |
+
+v2 was 29–51 links, 6–16 JSON links, 212–510 words. v3 output (read): clean structure,
+no stray tags or meta comments; e.g. `/wp-login.php` → a confident fictional product article
+"WP Login is a user-friendly interface…" with Introduction / Section 1–3 / Conclusion.
+At the 1024-token cap the last paragraph is cut mid-sentence.
+
+### Server on v3 (`experiments/server/v3-crawl.server.log`)
+HTML → `render_page` (frame streamed at once, article streamed, then sidebar/footer); JSON →
+`JsonSlop` (procedural); other types → model with the generic prompt. Crawl test (Host
+gardenfacts.example): `/` first byte 0.5 ms, 10.8 KB, 93 links, 2.44 s; a linked page
+`/activity/regular-both.html` 12.2 KB, 105 links, 4.0 s (the model gamely writes "Section 1:
+Defining Regular Both"); a linked JSON 22 KB, valid, 65 top-level keys, 0.28 ms; a JSON link
+inside it → another 20 KB document. Snippet pool grew 90 → 104 during the crawl.

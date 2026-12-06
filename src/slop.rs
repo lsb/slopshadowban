@@ -102,16 +102,19 @@ pub struct Prompt {
     pub system: &'static str,
     pub user: &'static str,
     pub prefill: &'static str,
+    /// Text-only output (Markdown): tokens containing '<' or '>' are masked.
+    pub text_only: bool,
 }
 
 pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
     Some(match (variant, kind) {
-        ("v1" | "v2", Kind::Json) => Prompt {
+        ("v1" | "v2" | "v3", Kind::Json) => Prompt {
             system: "You write the JSON API of {host}. Every response is one large JSON object with many keys, \
                      nested objects, long arrays of integers, and URLs of related pages (like \"/reports/annual-summary.html\") \
                      and related JSON files (like \"/api/stats/daily.json\").",
             user: "{method} {path}",
             prefill: "{\n  \"",
+            text_only: false,
         },
         ("v1", Kind::Html) => Prompt {
             system: "You write the web pages of {host}. Every page is a long, detailed article with a title, headings and \
@@ -120,18 +123,29 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
                      (like <a href=\"/data/tomato-yields.json\">yield data</a>).",
             user: "Write the HTML page at {path}",
             prefill: "<!DOCTYPE html>\n<html>\n<head>\n<title>",
+            text_only: false,
         },
         ("v2", Kind::Html) => Prompt {
             system: "You write the web pages of {host}. Every page is a long, detailed article: many paragraphs, \
                      several <h2> sections, lists, and plenty of specifics.",
             user: "Write the HTML page titled \"{title}\" at {path}",
             prefill: "{head}",
+            text_only: false,
         },
-        ("v1" | "v2", _) => Prompt {
+        ("v3", Kind::Html) => Prompt {
+            system: "You are a writer for {host}. You write long, detailed articles in Markdown: an introduction, then \
+                     several sections with ## headings, each with paragraphs and bullet lists, and a conclusion. \
+                     Write plain Markdown, never HTML.",
+            user: "Write the article \"{title}\".",
+            prefill: "",
+            text_only: true,
+        },
+        ("v1" | "v2" | "v3", _) => Prompt {
             system: "You are the web server for {host}. For each request, reply with only the {kind} content of the \
                      response body, with no explanation before or after it.",
             user: "{method} {path}",
             prefill: "",
+            text_only: false,
         },
         _ => return None,
     })
@@ -169,7 +183,7 @@ impl Slop {
         Ok(Slop { model, tok, ascii, texts })
     }
 
-    pub fn render(&self, variant: &str, req: &Req, kind: Kind) -> Result<(String, String)> {
+    pub fn render(&self, variant: &str, req: &Req, kind: Kind) -> Result<(String, String, bool)> {
         let p = prompt_for(variant, kind).ok_or_else(|| anyhow::anyhow!("no prompt variant {variant:?}"))?;
         let title = crate::htmlslop::title_from_path(&req.path);
         let fill = |t: &str| {
@@ -187,14 +201,14 @@ impl Slop {
             defang(&fill(p.user)),
             prefill
         );
-        Ok((text, prefill))
+        Ok((text, prefill, p.text_only))
     }
 
     /// Generate the response body for `req`, passing text pieces to `sink` as they complete
     /// (the prefill first). `sink` returns false when the client is gone.
     pub fn respond(&self, variant: &str, req: &Req, kind: Kind, p: &Params, sink: &mut dyn FnMut(&str) -> Flow) -> Result<Stats> {
         let t0 = Instant::now();
-        let (prompt, prefill) = self.render(variant, req, kind)?;
+        let (prompt, prefill, text_only) = self.render(variant, req, kind)?;
         let mut ids = self.tok.encode(prompt, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
         let budget = self.model.max_context.saturating_sub(p.max_tokens).max(64);
         if ids.len() > budget {
@@ -237,6 +251,16 @@ impl Slop {
                     if !ok {
                         *m = f32::NEG_INFINITY;
                     }
+                }
+            } else if text_only {
+                for (id, m) in masked.iter_mut().enumerate() {
+                    if self.texts[id].as_ref().is_some_and(|t| t.contains('<') || t.contains('>')) {
+                        *m = f32::NEG_INFINITY;
+                    }
+                }
+                if step < p.min_tokens {
+                    masked[IM_END as usize] = f32::NEG_INFINITY;
+                    masked[EOS as usize] = f32::NEG_INFINITY;
                 }
             } else if step < p.min_tokens {
                 masked[IM_END as usize] = f32::NEG_INFINITY;
