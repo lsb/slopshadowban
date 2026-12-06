@@ -1370,13 +1370,13 @@ threshold ("if in doubt, redirect"). The visitors are agents, so a false block c
 The user chose "request + links": gate the request, and drop the model's own failing titles and
 concepts.
 
-### Choosing the judge (commit 5695844, formerly b328d57 on the agent branch)
+### Choosing the judge (commit 670892e; b328d57 and 5695844 on the agent branch)
 - **Test set:** `assets/topic-eval.tsv`, 2,852 titles written for this (hostile requests,
   site-bad titles, benign site titles, tricky controls, ambiguous items), split dev/test.
   Self-written, so the numbers are optimistic.
 - **Prompted Yes/No judging with KLM:** AUC about 0.70. Not usable.
 - **Steering the title/concept prompts toward light topics:** it hurt relevance. Rejected;
-  the variants are deleted (they remain in 5695844).
+  the variants are deleted (they remain in 670892e).
 - **Linear probe on KLM's logits:** test AUC 0.974–0.978. Features are the last-position logits
   plus their mean over the `Topic: {title}<|im_end|>…assistant` suffix (8,200 numbers), after a
   cached 10-example prompt. `experiments/topic/probe.py` folds the scaler, PCA and logistic
