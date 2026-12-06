@@ -111,3 +111,19 @@ fn font_covers_chart_text() {
     let missing: String = chars.into_iter().filter(|&c| c != '\n' && font.glyph_id(c).0 == 0).collect();
     assert!(missing.is_empty(), "no glyph for {missing:?}");
 }
+
+/// A chart URL that spells series names (`titles::chart_url`, as pages write them) gets the
+/// page's title and those names first, in order; PNG and SVG are one chart.
+#[test]
+fn charts_use_the_names_their_url_spells() {
+    let words = Words::builtin();
+    let names_in = ["Crystal Lagoons", "Kelp Forest", "Coastal Winds"].map(String::from);
+    let url = crate::titles::chart_url("Tide Pools", &names_in, false);
+    assert_eq!(url, "/images/tide-pools/crystal-lagoons_kelp-forest_coastal-winds.png");
+    let c = chart(&words, "h", &url, None);
+    assert_eq!(c.title, "Tide Pools");
+    let n = names(&c);
+    let k = n.len().min(3);
+    assert_eq!(n[..k], names_in[..k], "{n:?}");
+    assert_eq!(c, chart(&words, "h", &crate::titles::chart_url("Tide Pools", &names_in, true), None));
+}

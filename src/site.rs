@@ -76,6 +76,13 @@ impl Site {
         if !is_logo(kind, &req.path) && !fixed_title(&req.path) && !self.slop.topic_passes(&page_title(&req.host, &req.path)) {
             return Err(REDIRECT_TO);
         }
+        // A chart URL can spell series names (`titles::chart_url`); they reach the chart, so
+        // each must pass too. The site's own pages only spell names that already passed.
+        if let Some((_, names)) = crate::titles::chart_names(&req.path).filter(|_| matches!(kind, Kind::Png | Kind::Svg)) {
+            if names.iter().any(|n| !self.slop.topic_passes(n)) {
+                return Err(REDIRECT_TO);
+            }
+        }
         Ok(self.gate_referer(req))
     }
 

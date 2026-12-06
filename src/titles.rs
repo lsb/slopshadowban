@@ -146,6 +146,33 @@ pub fn image_url(title: &str, svg: bool) -> String {
     format!("/images/{}.{}", slugify(title), if svg { "svg" } else { "png" })
 }
 
+/// Most series names a chart URL spells (`chart_url`): each costs a topic check per request.
+pub const CHART_NAMES: usize = 4;
+
+/// The chart for a title whose series are named `names`, spelled in the URL so the chart
+/// needs no stored state: `/images/{title-slug}/{name-slug}_{name-slug}….png`. Slugs never
+/// contain `_`. With no names, `image_url`.
+pub fn chart_url(title: &str, names: &[String], svg: bool) -> String {
+    let names: Vec<String> = names.iter().map(|n| slugify(n)).filter(|s| !s.is_empty()).take(CHART_NAMES).collect();
+    if names.is_empty() {
+        return image_url(title, svg);
+    }
+    format!("/images/{}/{}.{}", slugify(title), names.join("_"), if svg { "svg" } else { "png" })
+}
+
+/// For a chart URL that spells its series names (`chart_url`): the title's slug and the names
+/// (at most `CHART_NAMES`).
+pub fn chart_names(path: &str) -> Option<(&str, Vec<String>)> {
+    let rest = path.split('?').next()?.strip_prefix("/images/")?;
+    let (slug, last) = rest.split_once('/')?;
+    if slug.is_empty() || last.contains('/') {
+        return None;
+    }
+    let stem = last.rsplit_once('.').map_or(last, |(s, _)| s);
+    let names: Vec<String> = stem.split('_').filter(|s| s.chars().any(|c| c.is_ascii_alphanumeric())).take(CHART_NAMES).map(unslug).collect();
+    (!names.is_empty()).then_some((slug, names))
+}
+
 /// Two JSON URL shapes, chosen by the slug so each title has one JSON URL too.
 pub fn json_url(title: &str) -> String {
     let slug = slugify(title);
@@ -169,11 +196,12 @@ pub fn mentions(title: &str, word: &str) -> bool {
 }
 
 /// The title of the page at `path`, from the path alone: a scanner probe's fixed title
-/// (`probes`), else the un-slugged last segment.
+/// (`probes`), else the un-slugged last segment (for a chart that spells its series names,
+/// `chart_url`, the segment before them).
 pub fn for_path(path: &str) -> String {
     match crate::probes::probe_title(path) {
         Some(t) => t.to_string(),
-        None => unslug(path_stem(path)),
+        None => unslug(chart_names(path).map_or_else(|| path_stem(path), |(slug, _)| slug)),
     }
 }
 

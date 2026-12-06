@@ -22,6 +22,12 @@ fn cleaning() {
 /// A link's URL gives back the title the link showed, from the URL alone.
 #[test]
 fn urls_round_trip() {
+    let names = ["Crystal Lagoons", "Rocks & Waves", "Kelp", "Sea Otters", "Fifth Name"].map(String::from);
+    let u = chart_url("Tide Pools: A Guide", &names, false);
+    assert_eq!(for_path(&u), "Tide Pools: A Guide");
+    assert_eq!(chart_names(&u).unwrap().1, ["Crystal Lagoons", "Rocks and Waves", "Kelp", "Sea Otters"], "at most CHART_NAMES");
+    assert_eq!(chart_url("Tide Pools", &[], true), image_url("Tide Pools", true));
+    assert_eq!(chart_names("/images/tide-pools.png"), None);
     for t in [
         "Garden Design Tips and Pro Tricks for Beginners",
         "Understanding API Login Flows for Efficiency",

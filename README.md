@@ -162,9 +162,10 @@ A page is made in four steps:
 5. **Code adds the rest:** two charts, the datasets card and the footer.
 
 JSON documents and charts are made by code alone, without the model, in
-milliseconds. They are deterministic for a given URL and referring page: a chart or JSON
-document requested from a page uses that page's title (its words name the chart's series; the
-JSON links back to it). Charts are drawn with [plotters](https://crates.io/crates/plotters)
+milliseconds. They are deterministic for a given URL and referring page. A chart's URL spells
+its title and its series names, which are the concepts of the page that shows it (for example,
+`/images/tide-pools/sea-pools_abyssal-oases.png`); a JSON document requested from a page links
+back to that page. Charts are drawn with [plotters](https://crates.io/crates/plotters)
 and have a blue-noise background texture. Pages are styled with an unmodified copy of
 [Bootstrap](https://getbootstrap.com) 5.3.9. The only CSS of our own is about 330 bytes of
 CSS grid that places the sidebar beside the article (`LAYOUT_CSS` in `src/htmlslop.rs`). The

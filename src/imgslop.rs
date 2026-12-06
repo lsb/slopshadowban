@@ -389,8 +389,9 @@ fn bars(g: &mut Gen) -> (Body, String, String, String) {
     (Body::Bars { cats, series }, caption, capitalize(by), format!("{what} ({unit})"))
 }
 
-/// The chart for an image URL, `/images/{slug}.png`: titled with the page title the slug names
-/// (`titles::for_path`). `context`: the title of the page the image was requested from (the
+/// The chart for an image URL, `/images/{slug}.png` or `/images/{slug}/{name}_{name}….png`
+/// (`titles::chart_url`): titled with the page title the slug names (`titles::for_path`); the
+/// names the URL spells name the first series, groups or categories, in order. `context`: the title of the page the image was requested from (the
 /// referer, after the topic gate), whose words name the first series, groups or categories (the
 /// chart of a concept on a page about tide pools has a "Tide" and a "Pools" series); the rest are
 /// named from words of the path, the context and the word list. Deterministic per host, path
@@ -422,7 +423,10 @@ pub fn chart(words: &Words, host: &str, path: &str, context: Option<&str>) -> Ch
     for i in (1..names.len()).rev() {
         names.swap(i, g.rng.range(0, i as u64) as usize);
     }
-    g.names = names;
+    // Names the URL spells (`titles::chart_url`: a page's chart names its concepts) come first.
+    let mut spelled = crate::titles::chart_names(path).map(|(_, n)| n).unwrap_or_default();
+    spelled.extend(names.into_iter().filter(|n| !spelled.contains(n)).collect::<Vec<_>>());
+    g.names = spelled;
     let noise = (g.rng.range(0, 63) as usize, g.rng.range(0, 63) as usize, 0.10 + 0.06 * unif(&mut g.rng) as f32);
     let (body, caption, x_label, y_label) = match g.rng.range(0, 9) {
         0..=3 => lines(&mut g, false),

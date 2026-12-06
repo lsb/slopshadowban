@@ -1709,3 +1709,33 @@ Done by an agent; its commit is rebased onto the stateless site (step 22).
   now `2e7bf251b3b5e060` without a referer and `fcbcfc1e622c61d4` with one, native and wasm
   alike.
 - Checks: `cargo test --release` 39 + 3; `web/apitest.mjs` and `web/check.mjs` ALL OK.
+
+## 2026-12-06 — Step 24: Chart URLs spell their series names; `topicbench check`
+
+**Chart legends:** after step 22, charts could no longer name their series after the page's
+concepts. The concepts had come from the title store, so legends were built from URL words
+instead ("Pools tide", "Pools knowledge"). The user: "put whatever you like in the chart URL".
+- Pages now write `/images/{title-slug}/{name}_{name}….png|svg` (`titles::chart_url`, at most
+  `CHART_NAMES` = 4 names; slugs never contain `_`). For the page's own chart the names are
+  its concepts in shuffled order; for a concept's chart, the sibling concepts.
+- `titles::chart_names` parses them. `for_path` takes the title from the segment before
+  them, and `imgslop::chart` uses them as the first series, groups or categories, in order.
+  The old `/images/{slug}.png` form still works, and the pinned hashes are unchanged.
+- Anyone can write such a URL, so `Site::admit` checks every spelled name with the topic gate
+  and redirects if one fails. This costs up to 4 checks per chart request (~34 ms each
+  native, ~80 ms wasm). The site's own pages only spell concepts that already passed.
+- **Tests:** URLs round-trip (title and names, at most 4); a chart uses its spelled names in
+  order, and PNG and SVG are the same chart; a spelled name "Cocaine Smuggling" gets a 302.
+  `cargo test --release` 41 + 3; `web/apitest.mjs` ALL OK.
+- **Safari:** the tide-pools page's chart is
+  `/images/tide-pools/tidal-fores_echo-structures_sea-pools_abyssal-oases.svg`. Its image view
+  lists "Tidal Fores, Echo Structures, Sea Pools" (the page's concepts; "Fores" is the
+  model's own typo), and all its links have tooltips.
+
+**`topicbench check`** (user: "Do we have a quick way to, from the command line, test arbitrary
+topics?"): `cargo run --release --bin topicbench -- check "Baking Banana Bread" /wp-login.php`.
+It takes titles and paths as arguments or one per line on stdin.
+- A title prints `pass` or `BLOCK`, P(ok) and any denylist word.
+- A path prints `served` or `302 -> /learn/painting-lessons.html`, with the title the site
+  gives it (through `Site::admit`, as the server decides).
+- About 0.7 s to load and warm the judge, then about 30 ms per title.

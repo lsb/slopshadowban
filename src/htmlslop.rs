@@ -4,7 +4,7 @@
 //! host, referer) and the model: nothing from earlier pages is kept or used.
 
 use crate::jsonslop::{Rng, hash};
-use crate::titles::{SECTIONS, cast_about, cast_pick, for_path, html_url, image_url, json_url, mentions, page_title, unslug};
+use crate::titles::{SECTIONS, cast_about, cast_pick, chart_url, for_path, html_url, json_url, mentions, page_title, unslug};
 use crate::slop::{Item, Kind, Params, Pause, Req, Slop, Stats};
 use web_time::Instant; // std::time::Instant panics in the browser
 
@@ -587,13 +587,20 @@ pub fn frame_tail(weaver: &mut LinkWeaver, rng: &mut Rng, host: &str) -> String 
     // Figures, chosen like links: this page's own chart (titled with this page's title, its
     // series named after this page's concepts), then the chart of one concept it links to.
     let mut out = String::from("</div>\n</div>\n"); // .slop-rest, .slop-columns
-    let mut figs = vec![(weaver.title.clone(), None)];
-    if !weaver.concepts.is_empty() {
-        let c = rng.pick(&weaver.concepts).clone();
-        figs.push((c.clone(), Some(html_url(&c))));
+    // The series names are spelled in the image URL (`chart_url`), so the chart needs no
+    // stored state to name them.
+    let mut concepts = weaver.concepts.clone();
+    for i in (1..concepts.len()).rev() {
+        concepts.swap(i, rng.below(i + 1));
     }
-    for (n, (t, link)) in figs.into_iter().enumerate() {
-        let src = image_url(&t, rng.chance(0.3));
+    let mut figs = vec![(weaver.title.clone(), None, concepts.clone())];
+    if !concepts.is_empty() {
+        let c = rng.pick(&concepts).clone();
+        let siblings = concepts.iter().filter(|x| **x != c).cloned().collect();
+        figs.push((c.clone(), Some(html_url(&c)), siblings));
+    }
+    for (n, (t, link, names)) in figs.into_iter().enumerate() {
+        let src = chart_url(&t, &names, rng.chance(0.3));
         weaver.links += 1 + link.is_some() as usize; // the chart opens the image; a concept's caption links its page
         let caption = match link {
             Some(u) => format!("<a href=\"{u}\"{}>{}</a>", tip(&u, &esc(&t)), esc(&t)),

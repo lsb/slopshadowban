@@ -75,3 +75,14 @@ fn responses_depend_only_on_the_request() {
         assert!(a == b, "{p}: differs after other requests");
     }
 }
+
+/// A chart URL can spell series names; a name that fails the topic gate redirects the request
+/// like a hostile path, so no URL can put one on a chart.
+#[test]
+fn spelled_chart_names_are_gated() {
+    let site = site();
+    let ok = crate::titles::chart_url("Tide Pools", &["Kelp Forest".into(), "Sea Otters".into()], true);
+    assert!(serve(&site, &ok, None).is_ok(), "{ok}");
+    let bad = crate::titles::chart_url("Tide Pools", &["Kelp Forest".into(), "Cocaine Smuggling".into()], true);
+    assert_eq!(serve(&site, &bad, None), Err(crate::site::REDIRECT_TO), "{bad}");
+}
