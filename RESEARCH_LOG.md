@@ -1308,3 +1308,22 @@ Safari: page → click its chart → `/images/tide-pools.png`, tab "Chart: Tide 
 "Figure 22. Rainfall, 1982–1991. … From Tide Pools.", 4 legend links (Reef Experience,
 Barrens Journey, Kelp Grove, Echo Pools) → a legend link opens "Underwater Expeditions"… →
 browser Back → the chart → the view's Back → the article. 30 tests, `apitest.mjs` ALL OK.
+
+### 18b. The sidebar back at the top (browser), without re-wrapping
+
+User: "Why does the layout now have the rhs lower". Because a float starts where it is in the
+HTML, and since 18 the sidebar comes after the opening paragraph (written first). Fix, in the
+browser shell (server HTML unchanged; it works without JavaScript, sidebar after the opening):
+- When the article's `<h1>` arrives (wide screens, Bootstrap lg), the shell puts a
+  sidebar-shaped placeholder right after it: floated right, a "Related articles" card with
+  Bootstrap `placeholder-glow` lines. The opening paragraph is written beside it from its
+  first line.
+- When the real `<aside>` arrives, the shell moves it into the placeholder's place. The HTML
+  parser keeps appending to an open element after it has been moved, so the sidebar's links
+  keep streaming into it at the top, and the rest of the article still goes after the opening.
+- Narrow screens: nothing moves (sidebar between the opening and the rest).
+Bug on the way: the observer saw the placeholder's own insertion as an `<aside>` and
+"replaced" it with itself (two asides, the real one lower); skipped now. Safari: one aside,
+directly after the h1 (top 254 px); links streamed into it after the move (3 → 31); the
+opening paragraph's width 902 px before and after (no re-wrap); the rest of the article after
+it. `docs/screenshots/page-top.png` updated.

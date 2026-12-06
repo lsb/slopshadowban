@@ -238,14 +238,41 @@ function watch(doc) {
     e.preventDefault();
     navigate(toPath(url.pathname), url.hash);
   });
+  const wide = matchMedia("(min-width: 992px)").matches; // Bootstrap's lg: the sidebar floats right
+  let slot = null;
   new MutationObserver((records) => {
     for (const r of records) {
       for (const n of r.addedNodes) {
         if (n.nodeType !== 1) continue;
+        if (wide && n.tagName === "H1" && n.parentElement?.tagName === "ARTICLE") slot = sidebarSlot(n);
+        if (slot && n.tagName === "ASIDE" && n !== slot) {
+          // The sidebar comes after the article's opening in the HTML (the opening is written
+          // first); on wide screens it takes the slot at the top. The parser keeps adding the
+          // sidebar's links to it there, and the rest of the article after the opening.
+          slot.replaceWith(n);
+          slot = null;
+        }
         for (const el of [n, ...n.querySelectorAll("a[href], img[src]")]) fix(el);
       }
     }
   }).observe(doc, { childList: true, subtree: true });
+}
+
+/**
+ * A sidebar-shaped placeholder floated right just below the title (wide screens): the opening
+ * paragraph is written beside it from its first line, so nothing re-wraps when the real
+ * sidebar, written after the opening, replaces it.
+ */
+function sidebarSlot(h1) {
+  const slot = h1.ownerDocument.createElement("aside");
+  slot.className = "float-lg-end col-lg-4 ms-lg-4 mb-4";
+  slot.setAttribute("aria-hidden", "true");
+  slot.innerHTML = `<section class="card shadow-sm mb-4"><h2 class="card-header h6 text-uppercase py-3">Related articles</h2>` +
+    `<ul class="list-group list-group-flush placeholder-glow">` +
+    [9, 7, 10, 8, 6, 9].map((w) => `<li class="list-group-item"><span class="placeholder col-${w}"></span></li>`).join("") +
+    `</ul></section>`;
+  h1.after(slot);
+  return slot;
 }
 
 function fix(el) {
