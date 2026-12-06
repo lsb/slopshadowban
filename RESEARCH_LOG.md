@@ -242,9 +242,62 @@ inside the network f7 is the most accurate. **Best ~8-bit config: f7 body + f16 
 **Open (not established):** why `lm_head` is so sensitive to 8-bit scale rounding when its
 per-weight error rises only ~20% (0.0190 → 0.0227). Not yet investigated.
 
-### Speed (M5 Max, 4 threads, greedy 512 tokens, best of 3; machine load avg ≈ 4.8 during this run, all formats slower than in step 3)
+### Speed (M5 Max, 4 threads, greedy 512 tokens, best of 3; all formats slower than in step 3, cause not established. Correction, step 5: the load average I noted, ≈ 4.8, was mostly our own spinning benchmark threads, not other load.)
 f16 3.7 ms, f8b32 4.1 ms, **f7 5.9 ms**: f7 needs the most instructions per weight
 (scale gather), and decode here is compute-bound. f7+f16-`lm_head` speed not yet measured. On
 the Pi 5, where we expect bandwidth to dominate, this needs measuring.
 
 Regex probe with all-f7 (`experiments/regex/f7.seed1.txt`): fluent, 9 paragraphs, stopped on its own.
+
+---
+
+## 2026-12-05 — Step 5: int8 weights × int8 activations with `sdot`
+
+**Question:** every format so far unpacks weights to f32 in registers on every read (f16: 4 of 13
+instructions per 16 weights; FP8-b32 ≈ 10 of 18; FP7 20 of 31). Can we do the math on packed
+weights directly?
+
+**Format `i8b32` / `i8b16`:** symmetric int8 weights, f32 scale per block (absmax/127). Each
+Linear call quantizes its input activations once per token to int8 with the same block size.
+Kernel: per block of 32, `ldp` w + `ldp` x, 2× `sdot` (16 int8 MACs → 4 int32 lanes each),
+`scvtf`, 2× `ld1r` scales, `fmul`, `fmla`: 11 instructions per 32 weights, no weight unpacking.
+Runtime-gated on `is_aarch64_feature_detected!("dotprod")` (true on the M5; Pi 5 unverified)
+with a generic integer fallback (`KLM_NO_SDOT=1` forces it). Stable Rust: `sdot` in `asm!`
+inside a `#[target_feature(enable = "dotprod")]` fn works. Test: sdot == generic.
+
+### Accuracy (README text, 7,106 tokens, KL vs f32)
+
+| Format | bits/weight | KL, all quantized | KL, `lm_head` f16 |
+|---|---|---|---|
+| **i8b32** | 9.0 | **0.00157** (top-1 97.8%) | **0.00059** (98.7%) |
+| i8b16 | 10.0 | 0.00103 (98.3%) | 0.00039 (98.9%) |
+| f7 | 8.0 | 0.0143 | 0.0026 |
+| f8b32 | 9.0 | 0.0100 | 0.0040 |
+
+int8 is 6–9× better in KL than the 3-mantissa-bit float formats at the same size, even with
+activations quantized as well. Consistent with the step-4 probe (well-behaved weights, block
+max/median ≤ 6.3), where uniform int8 levels beat E4M3/E3M3. (That explanation is a hypothesis
+that fits; I haven't tested it separately.)
+
+### Speed (M5 Max, greedy 512 tokens, best of 3, all in one session)
+
+| Format | 1 thread | 4 threads |
+|---|---|---|
+| f32 | 8.2 ms | 4.5 ms |
+| f16 | 7.2 | 4.7 |
+| f8b32 | 9.0 | 5.2 |
+| f7 | 14.0 | 6.9 |
+| **i8b32 (sdot)** | **4.1** | **3.2** |
+| i8b16 (sdot) | 5.5 | 4.1 |
+| i8b32, generic integer loop | 8.5 | 5.5 |
+
+`sdot` makes the int8 kernel 2.1× faster on one core. **i8b32 with f16 `lm_head`**: 3 runs at
+4 threads gave 2.1 / 2.6 / 3.6 ms/token (best 467 tok/s). Run-to-run spread on this Mac is large
+and **unexplained**. No other process used significant CPU (top was 24%); the load average
+reflects our own spinning threads.
+
+Regex probe (i8b32 + f16 lm_head, seed 1): fluent, 9 paragraphs, stopped by itself; diverges
+from the f32 sample after 128 characters (expected with sampling).
+
+**Current best config: `--format i8b32` with `KLM_QUANT_EXCEPT=lm_head`.** 1.125 B/weight
+for the body; the most accurate quantized option and the fastest on this machine.

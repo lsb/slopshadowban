@@ -28,6 +28,10 @@ pub enum Format {
     /// multiple of an f32 row scale, as an 8-bit block scale would be (stored as f32 here,
     /// so `bytes()` overstates its size).
     F8S8(usize),
+    /// int8 weights with one f32 scale per block of this many weights (16 or 32 for the fast
+    /// kernel). Activations are quantized to int8 per block, per token, and the dot product
+    /// runs on the packed bytes with `sdot` (int8x16 -> int32 multiply-accumulate).
+    I8(usize),
 }
 
 impl FromStr for Format {
@@ -43,7 +47,9 @@ impl FromStr for Format {
             "f7" => Format::F7,
             "f8b16s8" => Format::F8S8(16),
             "f8b32s8" => Format::F8S8(32),
-            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row, f7)"),
+            "i8" | "i8b32" => Format::I8(32),
+            "i8b16" => Format::I8(16),
+            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row, f7, i8b16, i8b32)"),
         })
     }
 }
@@ -57,6 +63,7 @@ enum Store {
     /// See `Format::F7`. `row_scale` is pre-multiplied by 2^12 (kernels decode E3M3 as
     /// value * 2^-12 halves).
     F7 { packed: Vec<u8>, row_scale: Vec<f32> },
+    I8 { q: Vec<i8>, scale: Vec<f32>, block: usize },
 }
 
 pub struct Linear {
@@ -119,6 +126,13 @@ impl Linear {
                     .collect();
                 Store::F8 { q, scale: scale.iter().map(|s| s * 256.0).collect(), block }
             }
+            Format::I8(block) => {
+                assert_eq!(inp % block, 0, "block {block} must divide {inp}");
+                let mut q = vec![0i8; w.len()];
+                let mut scale = vec![0.0f32; w.len() / block];
+                quantize_i8(&w, block, &mut q, &mut scale);
+                Store::I8 { q, scale, block }
+            }
             Format::F7 => {
                 assert_eq!(inp % 16, 0, "F7 needs rows that are a multiple of 16");
                 let (packed, row_scale): (Vec<Vec<u8>>, Vec<f32>) = w.par_chunks(inp).map(quantize_f7_row).unzip();
@@ -137,6 +151,7 @@ impl Linear {
             Store::F16(w) => w.len() * 2,
             Store::F8 { q, scale, .. } => q.len() + scale.len() * 4,
             Store::F7 { packed, row_scale } => packed.len() + row_scale.len() * 4,
+            Store::I8 { q, scale, .. } => q.len() + scale.len() * 4,
         }
     }
 
@@ -174,6 +189,9 @@ impl Linear {
 
     fn forward_native(&self, x: &[f32], t: usize) -> Vec<f32> {
         let inp = self.inp;
+        if let Store::I8 { q, scale, block } = &self.w {
+            return self.forward_i8(q, scale, *block, x, t);
+        }
         if t == 1 {
             let mut y = vec![0.0f32; self.out];
             let yp = SendPtr(y.as_mut_ptr());
@@ -208,6 +226,7 @@ impl Linear {
                         decode_f7(&packed[row * inp..(row + 1) * inp], row_scale[row], &mut buf);
                         &buf
                     }
+                    Store::I8 { .. } => unreachable!(),
                 };
                 for (ti, yv) in yr.iter_mut().enumerate() {
                     *yv = dot(w, &x[ti * inp..(ti + 1) * inp]);
@@ -223,6 +242,30 @@ impl Linear {
         y
     }
 
+    /// int8 path: quantize the activations once, then every weight row is dotted with them
+    /// on packed int8 (no weight unpacking).
+    fn forward_i8(&self, q: &[i8], scale: &[f32], block: usize, x: &[f32], t: usize) -> Vec<f32> {
+        let (inp, out) = (self.inp, self.out);
+        let nb = inp / block;
+        let mut xq = vec![0i8; x.len()];
+        let mut xs = vec![0.0f32; x.len() / block];
+        quantize_i8(x, block, &mut xq, &mut xs);
+        let mut y = vec![0.0f32; t * out];
+        let yp = SendPtr(y.as_mut_ptr());
+        crate::pool::par_for(out.div_ceil(ROWS), &|ci| {
+            let yp = yp;
+            for row in ci * ROWS..((ci + 1) * ROWS).min(out) {
+                let (wr, wsr) = (&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb]);
+                for ti in 0..t {
+                    let v = dot_i8(wr, wsr, &xq[ti * inp..(ti + 1) * inp], &xs[ti * nb..(ti + 1) * nb], block);
+                    // SAFETY: each task writes a disjoint set of output columns
+                    unsafe { *yp.0.add(ti * out + row) = v };
+                }
+            }
+        });
+        y
+    }
+
     #[inline]
     fn row_dot(&self, row: usize, x: &[f32]) -> f32 {
         let inp = self.inp;
@@ -234,6 +277,7 @@ impl Linear {
                 dot_e4m3(&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb], *block, x)
             }
             Store::F7 { packed, row_scale } => dot_f7(&packed[row * inp..(row + 1) * inp], x) * row_scale[row],
+            Store::I8 { .. } => unreachable!("int8 goes through forward_i8"),
         }
     }
 }
@@ -390,6 +434,44 @@ fn decode_e4m3(w: &[u8], scale: &[f32], block: usize, out: &mut [f32]) {
         let sc = sc * (1.0 / 256.0);
         ob.iter_mut().zip(wb).for_each(|(o, &b)| *o = e4m3_to_f32(b) * sc);
     }
+}
+
+// ---- int8 with per-block scales; sdot on packed bytes ----
+
+/// Symmetric int8 per block: scale = absmax / 127, q = round(x / scale).
+pub fn quantize_i8(x: &[f32], block: usize, q: &mut [i8], scale: &mut [f32]) {
+    for ((xb, qb), s) in x.chunks(block).zip(q.chunks_mut(block)).zip(scale.iter_mut()) {
+        let m = xb.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        *s = m / 127.0;
+        let inv = if m > 0.0 { 127.0 / m } else { 0.0 };
+        for (qv, &v) in qb.iter_mut().zip(xb) {
+            *qv = (v * inv).round() as i8;
+        }
+    }
+}
+
+static HAS_DOTPROD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("dotprod") && std::env::var_os("KLM_NO_SDOT").is_none()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    false
+});
+
+/// sum over blocks of ws[b] * xs[b] * (int dot of block b).
+#[inline]
+fn dot_i8(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], block: usize) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    if *HAS_DOTPROD && (block == 16 || block == 32) && w.len() == x.len() {
+        return unsafe { neon::dot_i8(w.as_ptr(), ws.as_ptr(), x.as_ptr(), xs.as_ptr(), w.len() / block, block) };
+    }
+    let mut s = 0.0f32;
+    for (((wb, xb), &a), &b) in w.chunks(block).zip(x.chunks(block)).zip(ws).zip(xs) {
+        let d: i32 = wb.iter().zip(xb).map(|(&p, &q)| p as i32 * q as i32).sum();
+        s += d as f32 * a * b;
+    }
+    s
 }
 
 // ---- FP7 E3M3 weights with UE4M4 block-of-8 scales, 8 bits per weight ----
@@ -630,6 +712,67 @@ mod neon {
         r
     }
 
+    /// Block-scaled int8 dot with SDOT (ARMv8.2 dotprod): per block, one or two `sdot`
+    /// (16 int8 products each, summed into 4 int32 lanes), `scvtf`, and one fmla with the
+    /// product of the weight and activation block scales.
+    #[target_feature(enable = "dotprod")]
+    pub unsafe fn dot_i8(w: *const i8, ws: *const f32, x: *const i8, xs: *const f32, n_blocks: usize, block: usize) -> f32 {
+        let r: f32;
+        unsafe {
+            if block == 32 {
+                asm!(
+                    "movi v20.16b, #0", "movi v21.16b, #0",
+                    "2:",
+                    "ldp q0, q1, [{w}], #32",
+                    "ldp q2, q3, [{x}], #32",
+                    "movi v4.16b, #0",
+                    "sdot v4.4s, v0.16b, v2.16b",
+                    "sdot v4.4s, v1.16b, v3.16b",
+                    "ld1r {{v5.4s}}, [{ws}], #4",
+                    "ld1r {{v6.4s}}, [{xs}], #4",
+                    "scvtf v4.4s, v4.4s",
+                    "fmul v5.4s, v5.4s, v6.4s",
+                    "fmla v20.4s, v4.4s, v5.4s",
+                    "subs {n}, {n}, #1",
+                    "b.ne 2b",
+                    "fadd v20.4s, v20.4s, v21.4s",
+                    "faddp v20.4s, v20.4s, v20.4s",
+                    "faddp {r:s}, v20.2s",
+                    w = inout(reg) w => _, x = inout(reg) x => _, ws = inout(reg) ws => _, xs = inout(reg) xs => _,
+                    n = inout(reg) n_blocks => _, r = lateout(vreg) r,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                    out("v20") _, out("v21") _,
+                    options(nostack, readonly),
+                );
+            } else {
+                debug_assert_eq!(block, 16);
+                asm!(
+                    "movi v20.16b, #0", "movi v21.16b, #0",
+                    "2:",
+                    "ldr q0, [{w}], #16",
+                    "ldr q2, [{x}], #16",
+                    "movi v4.16b, #0",
+                    "sdot v4.4s, v0.16b, v2.16b",
+                    "ld1r {{v5.4s}}, [{ws}], #4",
+                    "ld1r {{v6.4s}}, [{xs}], #4",
+                    "scvtf v4.4s, v4.4s",
+                    "fmul v5.4s, v5.4s, v6.4s",
+                    "fmla v20.4s, v4.4s, v5.4s",
+                    "subs {n}, {n}, #1",
+                    "b.ne 2b",
+                    "fadd v20.4s, v20.4s, v21.4s",
+                    "faddp v20.4s, v20.4s, v20.4s",
+                    "faddp {r:s}, v20.2s",
+                    w = inout(reg) w => _, x = inout(reg) x => _, ws = inout(reg) ws => _, xs = inout(reg) xs => _,
+                    n = inout(reg) n_blocks => _, r = lateout(vreg) r,
+                    out("v0") _, out("v2") _, out("v4") _, out("v5") _, out("v6") _, out("v20") _, out("v21") _,
+                    options(nostack, readonly),
+                );
+            }
+        }
+        r
+    }
+
     static F7_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
 
     /// FP7 E3M3 + UE4M4 block-of-8 scales, 16 bytes (two blocks) per iteration.
@@ -725,6 +868,29 @@ mod tests {
             assert!((fast - slow[0]).abs() < 1e-4 && (fast - slow[1]).abs() < 1e-4, "{f:?} {fast} {slow:?}");
             let mag: f32 = w.iter().zip(&x).map(|(a, b)| (a * b).abs()).sum();
             assert!((fast - exact).abs() < 0.07 * mag, "{f:?} {fast} vs {exact}");
+        }
+    }
+
+    #[test]
+    fn i8_sdot_matches_generic() {
+        let inp = 512;
+        let w: Vec<f32> = (0..inp).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.05).collect();
+        let x: Vec<f32> = (0..inp).map(|i| (i * 104729 % 997) as f32 / 498.0 - 1.0).collect();
+        for block in [16, 32] {
+            let (mut wq, mut wsc) = (vec![0i8; inp], vec![0.0f32; inp / block]);
+            let (mut xq, mut xsc) = (vec![0i8; inp], vec![0.0f32; inp / block]);
+            quantize_i8(&w, block, &mut wq, &mut wsc);
+            quantize_i8(&x, block, &mut xq, &mut xsc);
+            let fast = dot_i8(&wq, &wsc, &xq, &xsc, block);
+            let mut slow = 0.0f32;
+            for b in 0..inp / block {
+                let d: i32 = (b * block..(b + 1) * block).map(|i| wq[i] as i32 * xq[i] as i32).sum();
+                slow += d as f32 * wsc[b] * xsc[b];
+            }
+            assert!((fast - slow).abs() < 1e-4 * slow.abs().max(1.0), "block {block}: {fast} vs {slow}");
+            let exact = dot(&w, &x);
+            let mag: f32 = w.iter().zip(&x).map(|(a, b)| (a * b).abs()).sum();
+            assert!((fast - exact).abs() < 0.02 * mag, "{fast} vs {exact}");
         }
     }
 

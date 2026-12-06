@@ -1,0 +1,2 @@
+
+[I8(32), 4 threads] prefill 41 tok 1012 tok/s | decode 1190 tok in 3.32s = 2.8 ms/tok, 358 tok/s
