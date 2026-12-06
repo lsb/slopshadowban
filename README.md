@@ -174,7 +174,7 @@ stylesheet sits at a content-hashed path, so it can be cached indefinitely.
 The site keeps no record of what it has served. A page's title comes from its URL alone (the
 URL spells the title, so a link's text and the page it opens agree). Where there is no title
 to go on (the home page and other index pages, which show a featured article) or a link list
-needs more targets, the site draws from a fixed cast of about 100 light titles
+needs more targets, the site draws from a fixed cast of 1,000 light titles
 (`assets/defaults.txt`), chosen from the request.
 
 The server and the browser build share all of this code (`src/site.rs`), so they serve the

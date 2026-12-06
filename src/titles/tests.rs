@@ -68,12 +68,12 @@ fn index_pages_feature_a_cast_title() {
     assert_eq!(page_title("example.com", "/wp-admin/"), "A Tour of the WordPress Dashboard", "a probe is not an index page");
 }
 
-/// The cast: about 100 distinct light titles, each a clean title that round-trips through its
+/// The cast: 1,000 distinct light titles, each a clean title that round-trips through its
 /// URL and passes the topic gate (it reaches prompts and pages without a runtime check).
 #[test]
 fn the_cast() {
     let c = cast();
-    assert!((90..=110).contains(&c.len()), "{} titles", c.len());
+    assert_eq!(c.len(), 1000);
     let slugs: std::collections::HashSet<String> = c.iter().map(|t| slugify(t)).collect();
     assert_eq!(slugs.len(), c.len(), "distinct");
     let slop = crate::topic::tests::slop();
@@ -84,7 +84,7 @@ fn the_cast() {
     let failing: Vec<_> = c.iter().filter(|t| !slop.topic_passes(t)).collect();
     assert!(failing.is_empty(), "fail the topic gate: {failing:?}");
     let mut rng = Rng::new(1);
-    assert_eq!(cast_about("sourdough", &mut rng), Some("Baking Sourdough Bread at Home"));
+    assert_eq!(cast_about("croissant", &mut rng), Some("The Story of the Croissant"));
     assert_eq!(cast_about("zebra", &mut rng), None);
 }
 

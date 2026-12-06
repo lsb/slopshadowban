@@ -223,7 +223,7 @@ pub fn page_title(host: &str, path: &str) -> String {
     }
 }
 
-/// The rotating cast: about 100 fixed light titles (`assets/defaults.txt`), for pages without a
+/// The rotating cast: 1,000 fixed light titles (`assets/defaults.txt`), for pages without a
 /// title of their own and for link targets beyond the page's own (`LinkWeaver::topical`, JSON).
 /// Each one round-trips through its URL and passes the topic gate (tests).
 pub fn cast() -> &'static [&'static str] {
