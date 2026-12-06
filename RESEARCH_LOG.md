@@ -995,3 +995,9 @@ resolves 0.5–1.3 s later (harmless; the worker is busy either way).
 Sub-path deployment (`--base /slop/`, served by `web/serve.mjs … 8001 /slop/`), Safari: deep link
 `/slop/learn/tide-pools.html` → 404.html → the shell rendered "Tide Pools"; site links in the
 page rewritten to `/slop/…` (so open-in-new-tab works); all requests under `/slop/`.
+
+Decode speed in Safari 27.2 (page main thread, same build, 100 greedy tokens × 3): 18.2 / 17.8 /
+18.4 ms/tok; prefill 21 tokens 384 ms. Node at the same time (load average 7: another agent
+compiling): 12.2–15.3 ms/tok (7.1–7.8 earlier in a quieter hour). So JSC ≈ 1.2–1.5× V8 here;
+to re-measure on a quiet machine. Prefill is ~18 ms per prompt token in wasm (not batched
+better than decode): for the article prompt (~120 tokens) that's ~2 s before the first word.
