@@ -4,7 +4,8 @@
 
 use crate::jsonslop::{Rng, hash};
 use crate::titles::{SECTIONS, Titles, html_url, image_url, json_url, mentions, path_stem, unslug};
-use crate::slop::{Kind, Params, Pause, Req, Slop, Stats};
+use crate::slop::{Item, Kind, Params, Pause, Req, Slop, Stats};
+use web_time::Instant; // std::time::Instant panics in the browser
 
 /// Words too bland to link or to build URLs from.
 const BLAND: &[&str] = &[
@@ -708,6 +709,9 @@ pub struct PageStats {
     pub concepts: Vec<String>,
     pub concept_links: usize,
     pub links: usize,
+    /// Related titles, concepts and headings the topic gate dropped, and its time.
+    pub dropped: Vec<String>,
+    pub gate_secs: f64,
 }
 
 /// The article's opening is shown before the model writes the sidebar's links. It pauses where
@@ -786,19 +790,27 @@ pub async fn render_page(
     if !sink(&side_start()) {
         return gone(&mut ps);
     }
+    // Each item passes the topic gate (`Slop::topic_passes`) before it is shown or kept: a
+    // failing one never becomes a link, a stored title or a chart series.
+    let (mut dropped, mut gate_secs) = (Vec::new(), 0.0f64);
+    let mut gate = |t: &str, html: String, streamed: &mut usize, sink: &mut dyn FnMut(&str) -> bool| {
+        let t0 = Instant::now();
+        let ok = slop.topic_passes(t);
+        gate_secs += t0.elapsed().as_secs_f64();
+        if !ok {
+            dropped.push(t.to_string());
+            return Item::Drop;
+        }
+        *streamed += 1;
+        if sink(&html) { Item::Keep } else { Item::Stop }
+    };
     let (mut related, mut ts) = slop
-        .related_titles(req, RELATED_TITLES, 400, params.seed ^ 0x7177_1e5, pause, &mut |t| {
-            streamed += 1;
-            sink(&related_item(t))
-        })
+        .related_titles(req, RELATED_TITLES, 400, params.seed ^ 0x7177_1e5, pause, &mut |t| gate(t, related_item(t), &mut streamed, sink))
         .await?;
     if related.is_empty() && !ts.disconnected {
         // Rare (1 in 80 in titlebench): a refusal or an empty list. One more draw.
         let (r, t2) = slop
-            .related_titles(req, RELATED_TITLES, 400, params.seed ^ 0x5eed, pause, &mut |t| {
-                streamed += 1;
-                sink(&related_item(t))
-            })
+            .related_titles(req, RELATED_TITLES, 400, params.seed ^ 0x5eed, pause, &mut |t| gate(t, related_item(t), &mut streamed, sink))
             .await?;
         related = r;
         ts.tokens += t2.tokens;
@@ -810,11 +822,9 @@ pub async fn render_page(
         return gone(&mut ps);
     }
     let (concepts, cs) = slop
-        .concepts(req, 12, 120, params.seed ^ 0xc0_9ce7, pause, &mut |c| {
-            streamed += 1;
-            sink(&concept_item(c))
-        })
+        .concepts(req, 12, 120, params.seed ^ 0xc0_9ce7, pause, &mut |c| gate(c, concept_item(c), &mut streamed, sink))
         .await?;
+    ps.dropped = dropped;
     weaver.links += streamed;
     ps.concept_stats = cs;
     if ps.concept_stats.disconnected {
@@ -849,6 +859,13 @@ pub async fn render_page(
         let rest = weaver.push(&md.finish());
         for h in &md.headings {
             if let Some(t) = crate::titles::heading_title(h) {
+                let t0 = Instant::now();
+                let ok = slop.topic_passes(&t);
+                gate_secs += t0.elapsed().as_secs_f64();
+                if !ok {
+                    ps.dropped.push(t);
+                    continue;
+                }
                 titles.add(&t, &mut rng);
                 weaver.related.push(t);
             }
@@ -859,6 +876,7 @@ pub async fn render_page(
     }
     ps.links = weaver.links;
     ps.concept_links = weaver.concept_links;
+    ps.gate_secs = gate_secs;
     Ok(ps)
 }
 

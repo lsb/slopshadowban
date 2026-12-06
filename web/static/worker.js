@@ -7,6 +7,8 @@
 //               generation would stop it anyway; JSON and images wouldn't)
 //          image: answer only with a procedural image, never with the model
 // out: {type: "progress", loaded, total} | {type: "ready", ms} | {type: "error", id?, message}
+//      {type: "redirect", id, location}                 the path's topic fails the topic gate:
+//                                                         show `location` instead (server: 302)
 //      {type: "body", id, contentType, bytes, info?}     procedural (JSON, chart, icon); info:
 //                                                         a navigated chart's title, caption, legend
 //      {type: "start", id, contentType} {type: "chunk", id, text}... {type: "done", id, stats}
@@ -87,6 +89,11 @@ async function load() {
 
 async function get({ id, path, host, seed, nav, image }) {
   if (nav) engine.cancel();
+  const location = engine.redirect(path, host);
+  if (location !== undefined) {
+    postMessage({ type: "redirect", id, location });
+    return;
+  }
   const contentType = Engine.content_type(path);
   // For an image shown on its own: what the chart shows (title, caption, legend), read in the
   // same step as the image so both describe the same chart.

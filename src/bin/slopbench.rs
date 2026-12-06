@@ -110,13 +110,16 @@ fn main() -> Result<()> {
     let run = format!("{variant}-min{min_tokens}");
     let out = std::path::Path::new(&out_dir).join(&run);
     std::fs::create_dir_all(&out)?;
-    let mut tsv = String::from("i\tpath\tkind\tbytes\ttokens\tsecs\tms_per_tok\tlinks\tinternal\tjson_links\twords\tclosed\tjson_valid\tkeys\tarrays\tints\tjson_html_links\tjson_json_links\ttitle_tokens\ttitle_secs\trelated\n");
+    let mut tsv = String::from("i\tpath\tkind\tbytes\ttokens\tsecs\tms_per_tok\tlinks\tinternal\tjson_links\twords\tclosed\tjson_valid\tkeys\tarrays\tints\tjson_html_links\tjson_json_links\ttitle_tokens\ttitle_secs\trelated\tconcepts\tdropped\tgate_secs\tsite_redirects\twall_secs\n");
     eprintln!("{run}: {} words in the JSON word list", words.words.len());
     for (i, &(method, path, accept)) in REQUESTS.iter().enumerate() {
         let req = Req::new(method, path, "example.com");
         let kind = Kind::of(path, accept);
         let mut text = String::new();
-        let mut title_cols = String::from("\t\t\t");
+        let mut title_cols = String::from("\t\t\t\t\t");
+        // What `Site::redirect` would do with this request (slopbench calls the generators
+        // directly, so the request gate is not applied here; the link gate is, in render_page).
+        let redirects = !req.path.ends_with('/') && !slop.topic_passes(&titles.for_path(&req.path));
         let t0 = Instant::now();
         let (tokens, secs) = match kind {
             Kind::Html => {
@@ -125,7 +128,8 @@ fn main() -> Result<()> {
                     text.push_str(piece);
                     true
                 }))?;
-                title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related.len());
+                title_cols = format!("\t{}\t{:.3}\t{}\t{}\t{}\t{:.3}", ps.titles.tokens, ps.titles.secs, ps.related.len(), ps.concepts.len(), ps.dropped.len(), ps.gate_secs);
+                eprintln!("{path}: dropped by the topic gate: {:?}", ps.dropped);
                 (ps.article.tokens, ps.article.secs)
             }
             Kind::Json => {
@@ -154,6 +158,7 @@ fn main() -> Result<()> {
             write!(row, "\t{}\t{internal}\t{json}\t{}\t{}\t\t\t\t\t\t", h.len(), visible_words(&text), text.contains("</html>"))?;
         }
         row.push_str(&title_cols);
+        write!(row, "\t{redirects}\t{:.2}", t0.elapsed().as_secs_f64())?;
         println!("{row}");
         tsv.push_str(&row);
         tsv.push('\n');

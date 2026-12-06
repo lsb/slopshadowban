@@ -10,6 +10,9 @@ use crate::slop::{Flow, Kind, Params, Pause, Req, Slop};
 use crate::titles::{Titles, path_stem};
 use bytes::Bytes;
 
+/// Where a request whose page topic fails the topic gate is sent instead (`Site::redirect`).
+pub const REDIRECT_TO: &str = "/learn/painting-lessons.html";
+
 /// Generation settings (the server's command-line defaults).
 pub struct Config {
     pub max_tokens: usize,
@@ -54,9 +57,24 @@ impl Site {
         }
     }
 
+    /// Where to send this request instead, if the topic of the page its path names fails the
+    /// topic gate (`Slop::topic_passes`): pages, and also JSON, charts and other text, whose
+    /// bodies use the path's words. Checked before anything is generated, so a failing title is
+    /// never stored and never reaches a prompt. Not checked: index pages (they show a featured
+    /// title the site already has), the site's icons, and `REDIRECT_TO` itself.
+    pub fn redirect(&self, kind: Kind, req: &Req) -> Option<&'static str> {
+        let stem = path_stem(&req.path);
+        let icon = kind == Kind::Icon || (kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon")));
+        if icon || req.path.ends_with('/') || req.path == REDIRECT_TO {
+            return None;
+        }
+        (!self.slop.topic_passes(&self.titles.for_path(&req.path))).then_some(REDIRECT_TO)
+    }
+
     /// The body of a procedural response (JSON, chart or icon: valid by construction,
     /// deterministic per URL given the titles so far, no model time) and what it is
-    /// ("code" JSON, "chart", "logo"). None: the model writes this kind (`generate`).
+    /// ("code" JSON, "chart", "logo"). None: the model writes this kind (`generate`). Callers
+    /// ask `redirect` first (the server and the worker do).
     pub fn procedural(&self, kind: Kind, req: &Req) -> Option<(Bytes, &'static str)> {
         let stem = path_stem(&req.path);
         Some(match kind {
@@ -78,6 +96,7 @@ impl Site {
 
     /// A model-written response, streamed to `sink` (false: the client is gone): an HTML page
     /// (`render_page`) or, for other text kinds, the model's reply to the generic prompt.
+    /// Callers ask `redirect` first.
     pub async fn generate(&self, kind: Kind, req: &Req, seed: u64, pause: &impl Pause, sink: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<PageStats> {
         let c = &self.cfg;
         let p = Params { max_tokens: c.max_tokens, min_tokens: c.min_tokens, temp: c.temp, top_p: c.top_p, seed };

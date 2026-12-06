@@ -85,7 +85,7 @@ S3 website endpoint without CloudFront) every visit downloads it again.
 ## Tests
 
 ```
-node web/apitest.mjs                                # the worker's API: JSON/charts, a streamed page, cancel
+node web/apitest.mjs                                # the worker's API: JSON/charts, a streamed page, cancel (and the topic gate's redirects)
 node web/check.mjs                                  # the wasm model vs PyTorch: int8, mean KL per prompt < 1e-2
 node web/check.mjs --f32 models/KLM-1.6-Chat golden-chat   # the port on the f32 weights: logits within 1e-2
 ```

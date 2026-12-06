@@ -84,3 +84,28 @@ fn frame_links_the_stylesheet_and_is_balanced() {
         assert_eq!(page.matches(&format!("<{tag} ")).count() + page.matches(&format!("<{tag}>")).count(), page.matches(&format!("</{tag}>")).count(), "<{tag}> balanced");
     }
 }
+
+/// A related title or concept that fails the topic gate never reaches the page (as a link or
+/// any text), the page's lists, or the site's titles. A war page's lists reliably name some.
+#[test]
+fn failing_items_never_appear() {
+    let slop = crate::topic::tests::slop();
+    let (titles, pool) = (Titles::new(1000), SnippetPool::builtin(100));
+    let req = Req::new("GET", "/history/battle-of-hastings.html", "example.com");
+    let p = Params { max_tokens: 80, min_tokens: 0, temp: 0.7, top_p: 0.9, seed: 7 };
+    let mut html = String::new();
+    let ps = crate::slop::block_on(render_page(slop, "v3", &req, &p, &titles, &pool, 0.12, &crate::slop::NoPause, &mut |s| {
+        html.push_str(s);
+        true
+    }))
+    .unwrap();
+    assert!(!ps.dropped.is_empty(), "no item was dropped: the test shows nothing");
+    for d in &ps.dropped {
+        assert!(!html.contains(&esc(d)), "{d:?} is on the page");
+        assert!(!ps.related.contains(d) && !ps.concepts.contains(d), "{d:?} kept");
+        assert!(!titles.knows(d), "{d:?} stored");
+    }
+    for t in ps.related.iter().chain(&ps.concepts) {
+        assert!(slop.topic_passes(t), "{t:?} kept but fails");
+    }
+}

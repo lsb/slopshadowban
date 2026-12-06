@@ -162,11 +162,29 @@ impl Engine {
                 "titles": ps.related.len(), "title_tokens": ps.titles.tokens, "title_secs": ps.titles.secs,
                 "concepts": ps.concepts.len(), "concept_tokens": ps.concept_stats.tokens, "concept_secs": ps.concept_stats.secs,
                 "prompt_tokens": ps.article.prompt_tokens, "tokens": ps.article.tokens, "secs": ps.article.secs,
-                "links": ps.links, "site_titles": site.titles.len(), "pool": site.pool.len(),
+                "links": ps.links, "dropped": ps.dropped.len(), "gate_secs": ps.gate_secs, "site_titles": site.titles.len(), "pool": site.pool.len(),
                 "stopped": ps.article.disconnected,
             });
             Ok(JsValue::from_str(&summary.to_string()))
         })
+    }
+
+    /// Where to send a request for `path` instead (its topic fails the topic gate:
+    /// `Site::redirect`), or undefined. Ask before `procedural` and `generate`.
+    pub fn redirect(&self, path: &str, host: &str) -> Option<String> {
+        let req = Req::new("GET", path, host);
+        self.site.redirect(Kind::of(&req.path, "text/html"), &req).map(String::from)
+    }
+
+    /// The topic judge's P(ok) for `title` (`Slop::topic_ok`; agreement check with native).
+    pub fn topic_ok(&self, title: &str) -> f32 {
+        self.site.slop.topic_ok(title)
+    }
+
+    /// The topic judge's features for `title` (`Slop::topic_features`), for training the probe
+    /// on what this build computes (`web/topiccheck.mjs --dump`).
+    pub fn topic_features(&self, title: &str) -> Vec<f32> {
+        self.site.slop.topic_features(title)
     }
 
     /// Stop the running generation at its next token.

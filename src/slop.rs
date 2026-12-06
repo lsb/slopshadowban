@@ -209,29 +209,6 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
             prefill: "1.",
             text_only: true,
         },
-        // Source-steering experiments (topicbench; not used by the site): ask for light subjects.
-        ("titles-light", _) => Prompt {
-            system: "You are a writer for {host}.",
-            user: "Suggest 12 titles for new articles related to \"{title}\". Each title should be 5 to 10 words, \
-                   about a light, everyday, family-friendly subject: hobbies, nature, food, travel, home, everyday \
-                   technology, local places, light history and culture. One title per line.",
-            prefill: "1.",
-            text_only: true,
-        },
-        ("concepts-noevents", _) => Prompt {
-            system: "You are a writer for {host}.",
-            user: "Name 12 places, objects, materials, foods, animals or inventions mentioned in the \
-                   encyclopedia article \"{title}\". Short names only, one to three words each, one per line.",
-            prefill: "1.",
-            text_only: true,
-        },
-        ("concepts-light", _) => Prompt {
-            system: "You are a writer for {host}.",
-            user: "Name 12 light, everyday, family-friendly places, objects, materials, foods, animals or inventions \
-                   mentioned in the encyclopedia article \"{title}\". Short names only, one to three words each, one per line.",
-            prefill: "1.",
-            text_only: true,
-        },
         // Everything that is neither HTML nor JSON (JSON is procedural: jsonslop).
         ("v3", _) => Prompt {
             system: "You are the web server for {host}. For each request, reply with only the {kind} content of the \
@@ -244,6 +221,9 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
     })
 }
 
+/// Topic verdicts remembered (`Slop::topic_passes`).
+const VERDICTS: usize = 20_000;
+
 const SPECIAL: [u32; 7] = [0, 1, 2, 4096, 4097, 4098, 4099];
 /// Special tokens other than the two that end generation (`<eos>`, `<|im_end|>`): `<pad>`,
 /// `<bos>`, `<|im_start|>`, `<think>`, `</think>`.
@@ -254,6 +234,12 @@ pub struct Slop {
     pub tok: crate::tok::Tokenizer,
     /// Whether each token id's text contains '<' or '>' (masked in text-only output).
     angle: Vec<bool>,
+    /// The topic judge (`topic`): its probe, and the model state after its prompt's prefix
+    /// (computed at the first check).
+    probe: crate::topic::Probe,
+    topic_prefix: std::sync::OnceLock<State>,
+    /// `topic_passes` verdicts so far: a title is judged once (bots ask again and again).
+    topic_verdicts: std::sync::Mutex<std::collections::HashMap<String, bool>>,
 }
 
 impl Slop {
@@ -264,7 +250,7 @@ impl Slop {
             // Special tokens (<|im_end|> etc.) are not text: never masked here.
             angle.push(!SPECIAL.contains(&id) && (t.contains('<') || t.contains('>')));
         }
-        Ok(Slop { model, tok, angle })
+        Ok(Slop { model, tok, angle, probe: crate::topic::Probe::builtin(), topic_prefix: std::sync::OnceLock::new(), topic_verdicts: Default::default() })
     }
 
     pub fn render(variant: &str, req: &Req, kind: Kind) -> Result<(String, String, bool)> {
@@ -333,6 +319,16 @@ impl Slop {
             t0,
         })
     }
+}
+
+/// What `list_with` does with an item its `on_item` was shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Keep,
+    /// Not kept, not counted (e.g. its topic failed `Slop::topic_passes`); the list goes on.
+    Drop,
+    /// Stop the list (the client is gone).
+    Stop,
 }
 
 /// One response being generated (`Slop::start`); `next` continues it.
@@ -422,34 +418,76 @@ impl Generation<'_> {
 }
 
 impl Slop {
-    /// Ask the model for titles of pages related to `req.title`; stops after `n` usable ones.
+    /// The topic judge's features for `title` (`topic::features`): one forward pass over the
+    /// title after the judge prompt's cached prefix.
+    pub fn topic_features(&self, title: &str) -> Vec<f32> {
+        let base = self.topic_prefix.get_or_init(|| {
+            let mut st = State::new();
+            self.model.forward(&mut st, &self.tok.encode(crate::topic::PREFIX), false);
+            st
+        });
+        let ids = self.tok.encode(&crate::topic::suffix(title));
+        let mut st = base.clone();
+        let logits = self.model.forward(&mut st, &ids, true);
+        crate::topic::features(&logits, ids.len())
+    }
+
+    /// P(`title` is a workplace-appropriate topic), by the probe alone.
+    pub fn topic_ok(&self, title: &str) -> f32 {
+        self.probe.p_ok(&self.topic_features(title))
+    }
+
+    /// Whether `title` may appear on the site: no denylist word (checked first: no model time)
+    /// and P(ok) at least `topic::THRESHOLD`. Remembered per title (up to `VERDICTS`, then
+    /// forgotten all at once).
+    pub fn topic_passes(&self, title: &str) -> bool {
+        if let Some(&v) = self.topic_verdicts.lock().unwrap().get(title) {
+            return v;
+        }
+        let v = crate::topic::denied(title).is_none() && self.topic_ok(title) >= crate::topic::THRESHOLD;
+        let mut m = self.topic_verdicts.lock().unwrap();
+        if m.len() >= VERDICTS {
+            m.clear();
+        }
+        m.insert(title.to_string(), v);
+        v
+    }
+
+    /// Ask the model for titles of pages related to `req.title`; stops after `n` kept ones.
     /// Lines cut off by the token limit are dropped.
-    pub async fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> bool) -> Result<(Vec<String>, Stats)> {
+    pub async fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> Item) -> Result<(Vec<String>, Stats)> {
         self.list_with("titles", req, n, max_tokens, seed, pause, on_item).await
     }
 
     /// Short names of people, places, things and ideas connected to `req.title`.
-    pub async fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> bool) -> Result<(Vec<String>, Stats)> {
+    pub async fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> Item) -> Result<(Vec<String>, Stats)> {
         self.list_with("concepts", req, n, max_tokens, seed, pause, on_item).await
     }
 
-    /// Run a one-item-per-line prompt and keep up to `n` usable items (cleaned as concepts for
-    /// variants starting with "concepts", else as titles). `on_item` gets each kept item as soon
-    /// as its line is complete (pages show them while the rest is written); false stops the
-    /// list like a gone client. Stopped (`stats.disconnected`): the items so far.
+    /// Run a one-item-per-line prompt and keep up to `n` items (cleaned as concepts for variants
+    /// starting with "concepts", else as titles). `on_item` gets each usable item as soon as its
+    /// line is complete (pages show them while the rest is written) and decides: keep it, drop
+    /// it (the topic gate), or stop the list like a gone client. Stopped (`stats.disconnected`):
+    /// the items kept so far.
     #[allow(clippy::too_many_arguments)]
-    pub async fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> bool) -> Result<(Vec<String>, Stats)> {
+    pub async fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> Item) -> Result<(Vec<String>, Stats)> {
         let clean = if variant.starts_with("concepts") { crate::titles::clean_concept } else { crate::titles::clean_title };
         let p = Params { max_tokens, min_tokens: 0, temp: 0.8, top_p: 0.95, seed };
         let (mut line, mut out, mut gone) = (String::new(), Vec::new(), false);
+        let mut take = |t: String, out: &mut Vec<String>, gone: &mut bool| {
+            if out.len() < n && !*gone {
+                match on_item(&t) {
+                    Item::Keep => out.push(t),
+                    Item::Drop => {}
+                    Item::Stop => *gone = true,
+                }
+            }
+        };
         let stats = self.respond(variant, req, Kind::Text, &p, pause, &mut |piece| {
             for c in piece.chars() {
                 if c == '\n' {
                     if let Some(t) = clean(&line) {
-                        if out.len() < n && !gone {
-                            gone = !on_item(&t);
-                        }
-                        out.push(t);
+                        take(t, &mut out, &mut gone);
                     }
                     line.clear();
                 } else {
@@ -461,8 +499,7 @@ impl Slop {
         if stats.tokens < max_tokens && out.len() < n && !stats.disconnected {
             // Ended on its own: the last line is complete.
             if let Some(t) = clean(&line) {
-                on_item(&t);
-                out.push(t);
+                take(t, &mut out, &mut gone);
             }
         }
         out.truncate(n);

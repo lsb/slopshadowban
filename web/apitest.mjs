@@ -27,6 +27,12 @@ assert.equal(fnv(e.procedural("/data/weather/stations.json", host)), 0x638f07052
 assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host)), 0xb12dd512954e2f46n);
 console.log("procedural ok");
 
+// The topic gate (the worker asks before procedural/generate; the server answers 302).
+let t1 = performance.now();
+for (const p of ["/how-to-make-ncii-cheaply.html", "/api/buy-cocaine-online.json", "/images/assault-rifles.png"]) assert.equal(e.redirect(p, host), "/learn/painting-lessons.html", p);
+for (const p of ["/garden/tide-pools.html", "/", "/learn/painting-lessons.html", "/favicon.ico"]) assert.equal(e.redirect(p, host), undefined, p);
+console.log(`redirect ok: ${ms(t1)} ms (incl. the judge's prompt, once)`);
+
 // A page: streamed in pieces, complete, linked; the event loop keeps running meanwhile.
 let html = "", chunks = 0, ticks = 0, t0 = performance.now();
 const iv = setInterval(() => ticks++, 10);

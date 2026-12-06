@@ -14,6 +14,11 @@ browser, as a static website with no server at all.
 - **Every URL works.** Any path gets a `200 OK`: article pages for HTML paths, large JSON
   documents for `.json`, charts for image paths. A link's text is the title of the page it
   leads to, and a chart is about the page that its URL names.
+- **It stays light.** A path about a heavy topic (violence, sex, drugs, weapons, crime,
+  self-harm, death or disease, hate, divisive politics or religion) gets a `302` to a page
+  about painting lessons, and the model's own link titles and concepts pass the same check
+  before they appear. The judge is the same small model with a trained linear probe, plus a
+  word denylist (`src/topic.rs`).
 - **It is fast enough to stream.** On an Apple M5 Max with 4 threads, a page starts arriving
   within a millisecond and is complete in about 3–4 seconds. In a browser (one thread,
   WebAssembly) a page with a full article takes about 9 seconds.

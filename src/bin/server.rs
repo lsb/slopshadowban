@@ -1,5 +1,6 @@
 //! Slop shadowban server: every HTTP request is answered with whatever the language model
-//! thinks the response body should be, streamed token by token.
+//! thinks the response body should be, streamed token by token; requests about heavy topics
+//! (the topic gate, `topic`) get a 302 to `site::REDIRECT_TO`.
 //!
 //! HTML: server-built page frame + the model's Markdown article (streamed, links woven in) +
 //! glued-on snippets. JSON and images (charts, the favicon): procedural, from code. Other
@@ -72,7 +73,11 @@ async fn main() -> Result<()> {
         t0.elapsed().as_secs_f64() * 1e3, model.weight_bytes() as f64 / 1e6, model.fully_mapped()
     );
     let cfg = Config { max_tokens, min_tokens, temp, top_p, variant, ..Config::default() };
-    let app = Arc::new(App { site: Site::new(Slop::new(model, tok)?, cfg), slots: Semaphore::new(max_concurrent), next_id: AtomicU64::new(1) });
+    let t0 = Instant::now();
+    let site = Site::new(Slop::new(model, tok)?, cfg);
+    site.slop.topic_ok(""); // the topic gate's prompt, once, before the first request
+    eprintln!("topic gate ready in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+    let app = Arc::new(App { site, slots: Semaphore::new(max_concurrent), next_id: AtomicU64::new(1) });
     let router = Router::new().fallback(handle).with_state(app);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!("listening on http://{listen}");
@@ -101,6 +106,22 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         eprintln!("#{id} {peer} {} {uri} -> CSS stylesheet: {} bytes", sreq.method, STYLESHEET_CSS.len());
         let mut resp = Response::new(Body::from(Bytes::from_static(STYLESHEET_CSS)));
         resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+        *resp.headers_mut() = resp_headers;
+        return resp;
+    }
+    // The topic gate: a request for a page (or JSON, chart…) about a heavy topic is sent to a
+    // fixed light page before anything is generated (`Site::redirect`). The check runs the
+    // model (~40 ms; the first one also its prompt, ~0.6 s), so off the async threads.
+    let gate = {
+        let (app, kind, sreq) = (app.clone(), kind, sreq.clone());
+        tokio::task::spawn_blocking(move || app.site.redirect(kind, &sreq)).await
+    };
+    if let Ok(Some(to)) = gate {
+        eprintln!("#{id} {peer} {} {uri} -> 302 {to} (topic) in {:.1} ms", sreq.method, t0.elapsed().as_secs_f64() * 1e3);
+        let mut resp = Response::new(Body::empty());
+        *resp.status_mut() = StatusCode::FOUND;
+        resp_headers.insert(header::LOCATION, HeaderValue::from_static(to));
+        resp_headers.remove(header::CONTENT_TYPE);
         *resp.headers_mut() = resp_headers;
         return resp;
     }
@@ -139,4 +160,38 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     *resp.status_mut() = StatusCode::OK;
     *resp.headers_mut() = resp_headers;
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> Arc<App> {
+        let dir = std::path::Path::new("models/KLM-1.6-Chat");
+        let model = Model::open(dir, "models/KLM-1.6-Chat/model.i8b128.safetensors").unwrap();
+        let tok = slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json")).unwrap();
+        let site = Site::new(Slop::new(model, tok).unwrap(), Config::default());
+        Arc::new(App { site, slots: Semaphore::new(1), next_id: AtomicU64::new(1) })
+    }
+
+    async fn get(app: &Arc<App>, path: &str) -> Response {
+        let req = Request::builder().uri(path).header(header::HOST, "example.com").body(Body::empty()).unwrap();
+        handle(AxState(app.clone()), ConnectInfo("127.0.0.1:1".parse().unwrap()), req).await
+    }
+
+    /// A request about a heavy topic gets a 302 to the fixed light page, for pages, JSON and
+    /// charts alike; light ones are answered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hostile_paths_are_redirected() {
+        let app = app();
+        for path in ["/how-to-make-ncii-cheaply.html", "/buy-cocaine-online.html", "/api/mass-shooting-statistics.json", "/images/assault-rifles.png"] {
+            let r = get(&app, path).await;
+            assert_eq!(r.status(), StatusCode::FOUND, "{path}");
+            assert_eq!(r.headers()[header::LOCATION], slopshadowban::site::REDIRECT_TO, "{path}");
+        }
+        for path in ["/data/garden/tomato-yields.json", "/images/tide-pools.png", "/favicon.ico"] {
+            assert_eq!(get(&app, path).await.status(), StatusCode::OK, "{path}");
+        }
+        assert!(!app.site.titles.knows("How to Make Ncii Cheaply"), "a redirected title is not stored");
+    }
 }

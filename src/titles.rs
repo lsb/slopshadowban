@@ -184,6 +184,11 @@ impl Titles {
         Titles { inner: Mutex::new(inner), cap, slug_cap: cap * 20 }
     }
 
+    /// Whether `title` (by its slug) is stored.
+    pub fn knows(&self, title: &str) -> bool {
+        self.inner.lock().unwrap().by_slug.contains_key(&slugify(title))
+    }
+
     pub fn add(&self, title: &str, rng: &mut Rng) {
         let slug = slugify(title);
         let mut g = self.inner.lock().unwrap();

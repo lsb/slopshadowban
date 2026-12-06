@@ -92,7 +92,7 @@ worker.onmessage = ({ data }) => {
 function request(path, on, { nav = false, image = false } = {}) {
   const id = nextId++;
   pending.set(id, (m) => {
-    if (m.type === "body" || m.type === "done" || m.type === "error") pending.delete(id);
+    if (m.type === "body" || m.type === "done" || m.type === "error" || m.type === "redirect") pending.delete(id);
     on(m);
   });
   worker.postMessage({ type: "get", id, path, host: HOST, seed: Date.now() * 1000 + (id % 1000), nav, image });
@@ -106,6 +106,7 @@ function image(path) {
       request(path, (m) => {
         if (m.type === "body") resolve(URL.createObjectURL(new Blob([m.bytes], { type: m.contentType })));
         else if (m.type === "error") reject(new Error(m.message));
+        else if (m.type === "redirect") reject(new Error(`${path}: redirected (topic)`));
       }, { image: true });
     });
     p.catch(() => images.delete(path)); // not cached: the next page may try again
@@ -174,7 +175,14 @@ function show(path) {
   current = request(path, (m) => {
     if (m.type === "done") console.log(path, m.stats); // also for superseded pages: "stopped": true
     if (m.id !== current) return; // superseded by a newer navigation
-    if (m.type === "body") {
+    if (m.type === "redirect") {
+      // The path's topic fails the topic gate (the server answers 302): show the light page
+      // instead, replacing this history entry so the requested URL is neither in the address
+      // bar nor in the history.
+      doc.close();
+      history.replaceState(history.state, "", toUrl(m.location));
+      show(m.location);
+    } else if (m.type === "body") {
       kind = m.contentType;
       if (kind.startsWith("application/json")) {
         const text = new TextDecoder().decode(m.bytes);

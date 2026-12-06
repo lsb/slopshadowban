@@ -11,3 +11,4 @@ pub mod site;
 pub mod slop;
 pub mod titles;
 pub mod tok;
+pub mod topic;
