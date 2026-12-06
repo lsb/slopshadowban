@@ -239,6 +239,9 @@ impl Titles {
 
     /// The title for a request path: exact if we ever linked to it, else un-slugged.
     pub fn for_path(&self, path: &str) -> String {
+        if let Some(t) = crate::probes::probe_title(path) {
+            return t.to_string();
+        }
         let stem = path_stem(path);
         if let Some(t) = self.inner.lock().unwrap().by_slug.get(&stem.to_ascii_lowercase()) {
             return t.clone();

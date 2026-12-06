@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 19)
+## Current state (updated 2026-12-06, after step 20)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -15,7 +15,9 @@ int8 weights with f16 scales per 128, f16 `lm_head`/embedding, int8 n-gram table
 step 6). KL vs f32 0.00075.
 
 **Server** (`server`): every request gets a 200, except a path about a heavy topic, which gets
-a `302` to `/learn/painting-lessons.html` (topic gate, step 19).
+a `302` to `/learn/painting-lessons.html` (topic gate, step 19). Well-known scanner probes
+(`/wp-login.php`, `/.env`, `/api/login`…, `src/probes.rs`) always get an article page with a
+fixed boring title, skipping the gate (step 20).
 - Input: only the method (A–Z), the URL path without query (`A-Za-z0-9/_.-`) and the Host
   header (`A-Za-z0-9.-:`) are used, each reduced to those characters (`Req::new`); headers and
   bodies are otherwise ignored (step 10).
@@ -79,7 +81,7 @@ model slots is unbounded (step 10, left as is pending a decision); chart PNG tim
 not measured. Topic gate: ~16% of benign site titles blocked; wasm and native disagree on
 ~4% of decisions near the threshold; weak on unseen bad categories (needs more varied bad
 training titles); glued-on snippets are not gated; a free probe on the list's own logits is
-untested.
+untested; it scores technical "how X works" titles erratically (step 20).
 
 ---
 
@@ -1455,3 +1457,51 @@ differ because they link the titles the site has stored.
   `/learn/painting-lessons.html` with the grid layout intact (opening and sidebar tops level
   at 254 px; the rest starts where the opening ends). A link to a hostile page goes to the
   painting page, and Back returns to the page before.
+
+## 2026-12-06 — Step 20: Scanner probes get boring misunderstandings, not redirects
+
+**Why (user):** the gate redirected `/about`, `/wp-login.php` and `POST /api/login` (step 19).
+"/about is fine, /wp-login.php should be a webpage about how logging in to wordpress works,
+/api/login should be about how to log in with an api … make sure they all explicitly land to
+boring misunderstandings of the page (ultimately, this whole project is designed to be a boring
+misunderstanding)".
+
+**What:** `src/probes.rs`, a table of about 140 paths that scanners try (WordPress, logins and
+admin panels, `.env`/`.git`/credentials/keys, `/etc/passwd`, backups and dumps, framework
+internals, common web-shell names, and about/contact/privacy/terms). Each has a fixed title,
+either a literal explainer or a polite misreading: `/wp-login.php` → "How Logging In to
+WordPress Works", `/api/login` → "How to Log In with an API", `/.env` → "Creating a Calm Home
+Environment", `/etc/shadow` → "Shadow Puppetry for Beginners", `/shell.php` → "Seashells of
+the Atlantic Coast", `/telescope/requests` → "Choosing Your First Telescope".
+- **Matching:** the lowercased path ends with `/key`, or, for a key without `.` or `/`, the
+  last segment's name before its extension is the key (`login` matches `/admin/login.php`).
+  The site's own link shape (`/{section}/{slug}.html`) is exempt from name matching, so a
+  concept page `/garden/shell.html` is still about shells.
+- **A probe is always an HTML page** (`Kind::of`), whatever its extension or `Accept` header:
+  `POST /api/login` with `Accept: application/json` gets the article.
+- **It skips the topic gate** (`Site::redirect`). `Titles::for_path` and `title_from_path`
+  return the fixed title, and `/wp-admin/` is its own page rather than a featured-article
+  index. The related titles and concepts on these pages still pass through the gate.
+
+**The judge is unreliable on these titles.** I first wrote a test that every probe title
+passes the gate. It failed for 66 of 142 entries. Scores ranged from 0.004 ("What Is That
+.DS_Store File?"), 0.03 ("How Website Logins Work") and 0.07 ("How Logging In to WordPress
+Works") to 1.000 ("Seashells of the Atlantic Coast"). Technical "how X works" titles are outside
+the probe's benign training items (step 19). No denylist word matched. The titles are
+hand-written, so the test was dropped; the weakness belongs on the list of open items about
+the judge.
+
+**Checks:**
+- `cargo test --release`: 37 lib + 2 server tests. New tests:
+  - probe titles, including query strings and nested paths;
+  - site links stay unaffected;
+  - probes are pages;
+  - the server answers `/about`, `/wp-login.php`, `/api/login`, `/.env` and `/phpmyadmin/`
+    with `200 text/html`.
+- `web/apitest.mjs`: ALL OK.
+- Live server: 7 probe pages (including `POST /api/login` with `Accept: application/json`)
+  took 3.3–5.2 s with 91–104 links each. Related titles: 6, except `/etc/passwd` (2) and
+  `/phpmyadmin/` (3), where the gate dropped many. Openings, all on topic and dull: "Achieving
+  a peaceful and calm home environment is essential…", "Logging into an API is a crucial
+  step…".
+- Safari, static site: `/.env` shows "Creating a Calm Home Environment" with 92 links.

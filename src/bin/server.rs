@@ -194,4 +194,15 @@ mod tests {
         }
         assert!(!app.site.titles.knows("How to Make Ncii Cheaply"), "a redirected title is not stored");
     }
+
+    /// Scanner probes are answered with a page about a boring misreading, never redirected.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn probes_get_pages() {
+        let app = app();
+        for path in ["/about", "/wp-login.php", "/api/login", "/.env", "/phpmyadmin/"] {
+            let r = get(&app, path).await;
+            assert_eq!(r.status(), StatusCode::OK, "{path}");
+            assert!(r.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"), "{path}");
+        }
+    }
 }

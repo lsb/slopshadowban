@@ -19,6 +19,10 @@ browser, as a static website with no server at all.
   about painting lessons, and the model's own link titles and concepts pass the same check
   before they appear. The judge is the same small model with a trained linear probe, plus a
   word denylist (`src/topic.rs`).
+- **Scanners get a polite misunderstanding.** About 140 paths that vulnerability scanners and
+  login-guessers try on every site (`/wp-login.php`, `/.env`, `/phpmyadmin/`, `/api/login`…)
+  get a page with a fixed, boring title instead (`src/probes.rs`): "How Logging In to
+  WordPress Works", "Creating a Calm Home Environment", "Getting to Know phpMyAdmin".
 - **It is fast enough to stream.** On an Apple M5 Max with 4 threads, a page starts arriving
   within a millisecond and is complete in about 3–4 seconds. In a browser (one thread,
   WebAssembly) a page with a full article takes about 9 seconds.

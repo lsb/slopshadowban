@@ -21,7 +21,7 @@ fn linkable(w: &str) -> bool {
 
 /// Page title from the URL path: last segment, extension dropped, words title-cased.
 pub fn title_from_path(path: &str) -> String {
-    unslug(path_stem(path))
+    crate::probes::probe_title(path).map_or_else(|| unslug(path_stem(path)), String::from)
 }
 
 /// Escape text for HTML content and attribute values.
@@ -747,7 +747,7 @@ pub async fn render_page(
     // Index pages (`/`, `/learn/`) are Wikipedia-style "featured article" pages: any title the
     // site knows. Titled "Home"/"Learn", the model wrote about houses and about learning, and
     // random walks drained into them (5 of 9 walks went through "Home"; step 11).
-    let featured = if req.path.ends_with('/') { titles.pick(&mut rng) } else { None };
+    let featured = if req.path.ends_with('/') && crate::probes::probe_title(&req.path).is_none() { titles.pick(&mut rng) } else { None };
     let title = featured.unwrap_or_else(|| titles.for_path(&req.path));
     let req = &Req { title: Some(title.clone()), ..req.clone() };
     let mut weaver = LinkWeaver::new(titles, &req.host, &req.path, link_rate);

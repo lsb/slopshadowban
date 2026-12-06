@@ -50,6 +50,10 @@ impl Kind {
 
     /// From the path extension, then the Accept header; default HTML.
     pub fn of(path: &str, accept: &str) -> Kind {
+        // Scanner probes (`/.env`, `/wp-login.php`, `POST /api/login`) get an article page.
+        if crate::probes::probe_title(path).is_some() {
+            return Kind::Html;
+        }
         let last = path.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("");
         let ext = last.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
         match ext.as_deref() {

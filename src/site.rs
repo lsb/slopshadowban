@@ -61,11 +61,14 @@ impl Site {
     /// topic gate (`Slop::topic_passes`): pages, and also JSON, charts and other text, whose
     /// bodies use the path's words. Checked before anything is generated, so a failing title is
     /// never stored and never reaches a prompt. Not checked: index pages (they show a featured
-    /// title the site already has), the site's icons, and `REDIRECT_TO` itself.
+    /// title the site already has), the site's icons, `REDIRECT_TO` itself, and well-known
+    /// scanner probes (`probes`: fixed titles, such as `/wp-login.php` → "How Logging In to
+    /// WordPress Works").
     pub fn redirect(&self, kind: Kind, req: &Req) -> Option<&'static str> {
         let stem = path_stem(&req.path);
         let icon = kind == Kind::Icon || (kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon")));
-        if icon || req.path.ends_with('/') || req.path == REDIRECT_TO {
+        // Well-known scanner probes have fixed, boring titles (`probes`).
+        if icon || req.path.ends_with('/') || req.path == REDIRECT_TO || crate::probes::probe_title(&req.path).is_some() {
             return None;
         }
         (!self.slop.topic_passes(&self.titles.for_path(&req.path))).then_some(REDIRECT_TO)
