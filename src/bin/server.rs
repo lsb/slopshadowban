@@ -3,7 +3,8 @@
 //!
 //! HTML: server-built page frame + the model's Markdown article (streamed, links woven in) +
 //! glued-on snippets. JSON and images (charts, the favicon): procedural, from code. Other
-//! types: the model, plain prompt.
+//! types: the model, plain prompt. What each request gets is `site::Site`, shared with the
+//! browser build (web/); this file is the HTTP side: headers, streaming, concurrency, logs.
 //!
 //! usage: server [--listen 127.0.0.1:8080] [--model DIR] [--format SPEC|FILE.safetensors]
 //!               [--variant v3] [--threads 4] [--max-tokens 1024] [--min-tokens 400]
@@ -15,12 +16,10 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State as AxState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use slopshadowban::htmlslop::{PageStats, SnippetPool, render_page};
-use slopshadowban::imgslop;
-use slopshadowban::jsonslop::{JsonSlop, Words};
+use slopshadowban::htmlslop::PageStats;
 use slopshadowban::model::Model;
-use slopshadowban::titles::Titles;
-use slopshadowban::slop::{Flow, Kind, NoPause, Params, Req, Slop, block_on};
+use slopshadowban::site::{Config, Site};
+use slopshadowban::slop::{Kind, NoPause, Req, Slop, block_on};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,26 +27,10 @@ use std::time::Instant;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
-struct Config {
-    max_tokens: usize,
-    min_tokens: usize,
-    temp: f32,
-    top_p: f32,
-    variant: String,
-    link_rate: f64,
-}
-
 struct App {
-    slop: Slop,
-    words: Words,
-    titles: Titles,
-    pool: SnippetPool,
-    cfg: Config,
+    site: Site,
     slots: Semaphore,
     next_id: AtomicU64,
-    /// The site logo, drawn once at startup: `favicon.ico` and `apple-touch-icon*.png`.
-    favicon: Bytes,
-    touch_icon: Bytes,
 }
 
 #[tokio::main]
@@ -84,17 +67,8 @@ async fn main() -> Result<()> {
         "loaded {format} in {:.1} ms ({:.1} MB weights, mapped: {}), {threads} threads, prompt {variant}",
         t0.elapsed().as_secs_f64() * 1e3, model.weight_bytes() as f64 / 1e6, model.fully_mapped()
     );
-    let app = Arc::new(App {
-        slop: Slop::new(model, tok)?,
-        words: Words::builtin(),
-        titles: Titles::new(5000),
-        pool: SnippetPool::builtin(2000),
-        cfg: Config { max_tokens, min_tokens, temp, top_p, variant, link_rate: 0.12 },
-        slots: Semaphore::new(max_concurrent),
-        next_id: AtomicU64::new(1),
-        favicon: Bytes::from(imgslop::favicon_ico()),
-        touch_icon: Bytes::from(imgslop::logo_png(180)),
-    });
+    let cfg = Config { max_tokens, min_tokens, temp, top_p, variant, ..Config::default() };
+    let app = Arc::new(App { site: Site::new(Slop::new(model, tok)?, cfg), slots: Semaphore::new(max_concurrent), next_id: AtomicU64::new(1) });
     let router = Router::new().fallback(handle).with_state(app);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!("listening on http://{listen}");
@@ -116,30 +90,10 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.content_type()));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
-    if matches!(kind, Kind::Png | Kind::Svg | Kind::Icon) {
-        // Procedural like JSON: the logo for icon paths, else a chart about the page the slug names.
-        let t0 = Instant::now();
-        let stem = slopshadowban::titles::path_stem(&uri);
-        let (body, what) = if kind == Kind::Icon {
-            (app.favicon.clone(), "logo")
-        } else if kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon")) {
-            (app.touch_icon.clone(), "logo")
-        } else {
-            let c = imgslop::chart(&app.words, &app.titles, &sreq.host, &uri);
-            if kind == Kind::Svg { (Bytes::from(imgslop::render_svg(&c)), "chart") } else { (Bytes::from(imgslop::render_png(&c)), "chart") }
-        };
+    let t0 = Instant::now();
+    if let Some((body, what)) = app.site.procedural(kind, &sreq) {
         eprintln!("#{id} {peer} {} {uri} -> {} {what}: {} bytes in {:.2} ms", sreq.method, kind.name(), body.len(), t0.elapsed().as_secs_f64() * 1e3);
         let mut resp = Response::new(Body::from(body));
-        *resp.headers_mut() = resp_headers;
-        return resp;
-    }
-
-    if kind == Kind::Json {
-        // Procedural: valid by construction, deterministic per URL, no model time.
-        let t0 = Instant::now();
-        let doc = JsonSlop::new(&app.words, &sreq.host, &uri, 16_000).with_titles(&app.titles).generate();
-        eprintln!("#{id} {peer} {} {uri} -> JSON (code): {} bytes in {:.2} ms", sreq.method, doc.len(), t0.elapsed().as_secs_f64() * 1e3);
-        let mut resp = Response::new(Body::from(doc));
         *resp.headers_mut() = resp_headers;
         return resp;
     }
@@ -151,24 +105,17 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         let app3 = app2.clone();
         let method = sreq.method.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<PageStats> {
-            let a = &app3;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-            let p = Params { max_tokens: a.cfg.max_tokens, min_tokens: a.cfg.min_tokens, temp: a.cfg.temp, top_p: a.cfg.top_p, seed: now ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15) };
+            let seed = now ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut send = |s: &str| tx.blocking_send(Ok(Bytes::copy_from_slice(s.as_bytes()))).is_ok();
-            if kind == Kind::Html {
-                block_on(render_page(&a.slop, &a.cfg.variant, &sreq, &p, &a.titles, &a.pool, a.cfg.link_rate, &NoPause, &mut send))
-            } else {
-                let p = Params { min_tokens: 0, ..p };
-                let s = block_on(a.slop.respond(&a.cfg.variant, &sreq, kind, &p, &NoPause, &mut |piece| if send(piece) { Flow::Go } else { Flow::Gone }))?;
-                Ok(PageStats { article: s, ..Default::default() })
-            }
+            block_on(app3.site.generate(kind, &sreq, seed, &NoPause, &mut send))
         })
         .await;
         drop(permit);
         match res {
             Ok(Ok(PageStats { article: s, titles: ts, related, links, concepts, concept_stats: cs, .. })) => eprintln!(
                 "#{id} {peer} {method} {uri} -> {}: {} titles ({} tok, {:.2}s), {} concepts ({} tok, {:.2}s), article prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links, pool {}, site titles {}{}",
-                kind.name(), related.len(), ts.tokens, ts.secs, concepts.len(), cs.tokens, cs.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.pool.len(), app2.titles.len(),
+                kind.name(), related.len(), ts.tokens, ts.secs, concepts.len(), cs.tokens, cs.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.site.pool.len(), app2.site.titles.len(),
                 if s.disconnected { ", client disconnected" } else { "" }
             ),
             Ok(Err(e)) => eprintln!("#{id} {peer} {method} {uri}: error {e}"),

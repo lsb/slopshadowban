@@ -7,5 +7,6 @@ pub mod model;
 pub mod pool;
 pub mod quant;
 pub mod sample;
+pub mod site;
 pub mod slop;
 pub mod titles;
