@@ -125,7 +125,7 @@ fn main() -> Result<()> {
                     text.push_str(piece);
                     true
                 })?;
-                title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related);
+                title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related.len());
                 (ps.article.tokens, ps.article.secs)
             }
             Kind::Json => {

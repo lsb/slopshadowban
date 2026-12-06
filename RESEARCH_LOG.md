@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-05, after step 10)
+## Current state (updated 2026-12-05, after step 11)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -18,9 +18,11 @@ step 6). KL vs f32 0.00075.
 - Input: only the method (A–Z), the URL path without query (`A-Za-z0-9/_.-`) and the Host
   header (`A-Za-z0-9.-:`) are used, each reduced to those characters (`Req::new`); headers and
   bodies are otherwise ignored (step 10).
-- HTML: page frame sent at once → model writes ~12 related titles (the link targets) → model
-  writes a Markdown article, rendered and woven with links as it streams → sidebar/footer link
-  lists and glued-on snippet paragraphs (steps 8–9).
+- HTML: page frame sent at once → model writes ~12 related titles and ~12 concrete "concepts"
+  (short names: places, objects, foods…; the link targets) → model writes a Markdown article,
+  rendered and woven with links as it streams → "See also" (concepts), sidebar/footer link
+  lists and glued-on snippet paragraphs (steps 8–9, 11). Index pages (`/`, `/learn/`) show a
+  featured article: any title the site knows (step 11).
 - JSON: procedural code, valid by construction, no model (step 8).
 - Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
 
@@ -34,9 +36,11 @@ step 6). KL vs f32 0.00075.
 | `compare` | max \|Δlogit\| between two formats or files | verifying the packed file equals load-time quantization (step 6) |
 | `convert` | writes the packed `.safetensors` model | step 6 |
 | `slopbench` | runs 10 fixed requests (6 HTML, 4 JSON) through the page/JSON generators with fixed seeds; saves outputs + `metrics.tsv` (tokens, time, links, JSON links, words, JSON validity/keys, title stats) | comparing prompt variants by numbers instead of by eye (step 8); now also a regression check: same seeds ⇒ same counts |
-| `titlebench` | runs the related-titles prompt over 10 page titles × N seeds; counts failures | choosing the titles prompt (step 9) |
+| `titlebench` | runs a list prompt (titles or concepts) over page titles × N seeds; counts failures | choosing the titles and concepts prompts (steps 9, 11) |
+| `walkbench` | random walks through the site (render a page, follow a random internal link) and how soon they leave the start topic | checking that the link graph drifts between topics like Wikipedia's (step 11) |
 
-**Open:** decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
+**Open:** walks still slide into abstract business/design chains via related titles (step 11);
+decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
 share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
 `sdot` support on the Pi unverified; non-HTML/JSON responses untuned; images/fonts
 (`/favicon.ico`) get a full 3.5 s HTML page; the wait queue for model slots is unbounded (both
@@ -648,3 +652,49 @@ slopbench (same seeds) before vs after all of the above: the 6 HTML pages and JS
 byte-identical; JSON 06 differs only because its query string no longer seeds it. Decode
 ms/token 3.48–5.11 after vs 3.78–5.17 before (no difference visible through the
 known noise). All 16 lib tests pass.
+
+---
+
+## 2026-12-05 — Step 11: Link graph that drifts between topics (Wikipedia-style)
+
+**Goal (user):** don't stay too much on topic; like Wikipedia, most pages should be within a few
+hops of each other.
+
+**Harness `walkbench`** (new, because "drifts between topics" is a property of the link graph,
+not of one page): render a page with `render_page`, follow a uniformly random internal `.html`
+link (a crawler's view), 10 hops; a fresh title store per walk. A hop is "off topic" when its
+`<h1>` shares no content word (generic title words like "guide", "tips" excluded) with the start
+page's title and link texts. Crude, and it only measures *leaving*, not *where to*; I also read
+every walk. Same 3 starts (quarterly financials, Roman aqueducts, sourdough starter) × 3 walks.
+
+| version | hops off start topic | first exit hop (9 walks) | where walks went (read) |
+|---|---|---|---|
+| step 9 (related titles only), HEAD in a worktree | 51% | 1,1,2,2,3,3,4,5,7 | basins ("Aqueduct Heritage in Art" ×10); escapes only via nav pages "Learn"/"Home"/"Articles", which become meta-slop (writing, studying, home decor) |
+| + concepts ("people, places, things or ideas") + inline links on -tion/-ment words | 62% | 1,2,2,2,3,3,4,4,4 | some concrete hops (Waterworks, Treasurer) then abstractions ("Success", "Engagement") and invented people ("Emily Brown" → "Exploring Emily Brown's Voice…", 6 such) |
+| concepts limited to concrete kinds; suffix links dropped | 59% | 2,2,3,3,4,4,4,5,9 | concrete stops (Goldfish, Bone, Stove, Flood Control Mechanism, Crystal Candle, Biocompatible Coatings); 1 invented person; 5 of 9 walks pass through "Home" → home decor |
+| + featured articles on index pages | 49% | 2,2,3,3,4,4,4,5,9 | no "Home" sink; identical to the row above until a walk reaches `/` (same seeds) |
+
+The first comparison ran with only the sourdough start by mistake (zsh doesn't split an unquoted
+`$starts`): 43% → 63% for that start; the other two starts were then run separately, and the
+table pools both. The last row's lower share is expected: on a fresh test site the featured
+title is usually one this walk already visited; on a long-running server it samples all traffic.
+
+What changed (kept):
+- **Concepts**: per page, prompt "Name 12 places, objects, materials, foods, animals, events or
+  inventions mentioned in the encyclopedia article "{title}". Short names only, one to three
+  words each, one per line." (prefill "1."), ~110 tokens, 0.6 s. `clean_concept` keeps 1–4 word
+  names and cuts trailing descriptions ("Garden shears for trimming and pruning" → "Garden
+  shears"). titlebench, 40 runs: "people…ideas" wording 5 with no names, 9 with < 6 (before the
+  cutting rule; after it 0 and 6); concrete wording 0 and 0, mean 10.6.
+- Concepts are link targets: "See also" list, inline words that appear in a concept, 30% of list
+  links; header nav uses short names the site knows (sections only on a fresh site).
+- Capitalized words mid-sentence ("Paris") link to a page of that name.
+- Index pages (paths ending in `/`) are featured-article pages.
+
+Dropped: concept links for words with noun-like suffixes (-tion, -ment, -ness…): they created
+"Engagement", "Fluctuations", "Development" pages. The "people, places, things or ideas" wording.
+
+**Open:** related titles (60% of list links, and the article's own link targets) are blog-style
+("Stakeholder Alignment in Rigorous Decision Architectures") and chain into abstract business
+and design topics. Options not tried: lower their share, or ask for encyclopedia-style titles.
+Also not measured: how hop counts between two given pages look on a long-running server.

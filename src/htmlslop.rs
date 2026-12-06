@@ -43,6 +43,9 @@ pub struct LinkWeaver<'a> {
     titles: &'a Titles,
     /// Titles of pages related to this one (written by the model for this page).
     pub related: Vec<String>,
+    /// Short names of things this page mentions (written by the model for this page): the
+    /// Wikipedia-style links that move between topics.
+    pub concepts: Vec<String>,
     /// This page's title: the link target of last resort.
     title: String,
     rate: f64,
@@ -53,7 +56,22 @@ pub struct LinkWeaver<'a> {
     /// Inside <title>, <style>, <script>, <h1>: never link.
     in_skip: bool,
     word: String,
+    /// Whether the next word starts a sentence or block (then a capital says nothing).
+    sentence_start: bool,
+    /// Share of eligible word links that go to the word's concept page (see `concept`).
+    pub concept_share: f64,
     pub links: usize,
+    pub concept_links: usize,
+}
+
+/// The page a capitalized word mid-sentence (a proper noun, "Rome") can link to, titled by the
+/// word itself. (Noun-like suffixes, "-tion", "-ment", were tried too and dropped: they made
+/// pages like "Engagement" and "Fluctuations", which led walks into abstractions; step 11.)
+pub fn concept(w: &str, sentence_start: bool) -> Option<String> {
+    let mut cs = w.chars();
+    let first = cs.next()?;
+    let proper = !sentence_start && first.is_ascii_uppercase() && cs.all(|c| c.is_ascii_lowercase()) && w.len() >= 4;
+    proper.then(|| w.to_string())
 }
 
 impl<'a> LinkWeaver<'a> {
@@ -62,6 +80,7 @@ impl<'a> LinkWeaver<'a> {
             rng: Rng::new(hash(host).rotate_left(7) ^ hash(path)),
             titles,
             related: Vec::new(),
+            concepts: Vec::new(),
             title: titles.for_path(path),
             rate,
             json_share: 0.25,
@@ -70,22 +89,39 @@ impl<'a> LinkWeaver<'a> {
             in_anchor: false,
             in_skip: false,
             word: String::new(),
+            sentence_start: true,
+            concept_share: 0.4,
             links: 0,
+            concept_links: 0,
         }
     }
 
-    /// A title for a link list: usually a related one, sometimes any title on the site.
+    /// A link-list target: a related title (60%), a concept of this page (30%), or anything
+    /// the site has named (10%), falling back in that order when a source is empty.
     pub fn topical(&mut self) -> String {
-        if !self.related.is_empty() && (self.rng.chance(0.9) || self.titles.is_empty()) {
+        let r = self.rng.range(0, 99);
+        if r < 60 && !self.related.is_empty() {
             return self.rng.pick(&self.related).clone();
         }
-        self.titles.pick(&mut self.rng).unwrap_or_else(|| self.title.clone())
+        if r < 90 && !self.concepts.is_empty() {
+            return self.rng.pick(&self.concepts).clone();
+        }
+        if let Some(t) = self.titles.pick(&mut self.rng) {
+            return t;
+        }
+        if !self.related.is_empty() {
+            return self.rng.pick(&self.related).clone();
+        }
+        self.title.clone()
     }
 
-    /// Link target for the word `w`: (url, title of the target page). Prefers a related title
-    /// that contains the word, then any site title that does.
+    /// Link target for the word `w`: (url, title of the target page). Prefers a concept of this
+    /// page that contains the word, then a related title, then any site title that does.
     pub fn url_for(&mut self, w: &str, json: bool) -> (String, String) {
-        let hits: Vec<&String> = self.related.iter().filter(|t| mentions(t, w)).collect();
+        let mut hits: Vec<&String> = self.concepts.iter().filter(|t| mentions(t, w)).collect();
+        if hits.is_empty() {
+            hits = self.related.iter().filter(|t| mentions(t, w)).collect();
+        }
         let t = if !hits.is_empty() {
             hits[self.rng.next() as usize % hits.len()].clone()
         } else if let Some(t) = self.titles.about(w, &mut self.rng) {
@@ -101,10 +137,17 @@ impl<'a> LinkWeaver<'a> {
             return;
         }
         let w = std::mem::take(&mut self.word);
+        let start = std::mem::replace(&mut self.sentence_start, false);
         let ok = linkable(&w);
         if !self.in_anchor && !self.in_skip && ok && self.rng.chance(self.rate) {
             let json = self.rng.chance(self.json_share);
-            let (url, t) = self.url_for(&w, json);
+            let (url, t) = match concept(&w, start).filter(|_| !json && self.rng.chance(self.concept_share)) {
+                Some(c) => {
+                    self.concept_links += 1;
+                    (html_url(&c), c)
+                }
+                None => self.url_for(&w, json),
+            };
             out.push_str(&format!("<a href=\"{url}\" title=\"{}\">{w}</a>", esc(&t)));
             self.links += 1;
         } else {
@@ -118,6 +161,7 @@ impl<'a> LinkWeaver<'a> {
         let closing = t.starts_with('/');
         match name.as_str() {
             "a" => self.in_anchor = !closing,
+            "p" | "li" | "h2" | "h3" | "ul" | "ol" | "pre" | "code" | "br" | "div" => self.sentence_start = true,
             "title" | "style" | "script" | "h1" => self.in_skip = !closing,
             _ => {}
         }
@@ -146,6 +190,9 @@ impl<'a> LinkWeaver<'a> {
                     self.in_tag = true;
                     self.tag.clear();
                 } else {
+                    if matches!(c, '.' | '!' | '?' | ':') {
+                        self.sentence_start = true;
+                    }
                     out.push(c);
                 }
             }
@@ -174,6 +221,16 @@ mod tests {
         let mut list = String::new();
         link_list(&mut w, 8, false, &mut list);
         assert_eq!(list.matches("<a href").count(), 3, "lists hold distinct titles");
+        assert_eq!(concept("Rome", false).as_deref(), Some("Rome"));
+        assert_eq!(concept("Rome", true), None, "a capital at a sentence start says nothing");
+        assert_eq!(concept("fermentation", false), None);
+        assert_eq!(concept("starter", false), None);
+        let mut w2 = LinkWeaver::new(&titles, "h", "/q", 1.0);
+        w2.concept_share = 1.0;
+        w2.json_share = 0.0;
+        let o = w2.push("<p>Bakers in Paris value fermentation.</p>");
+        assert!(o.contains("title=\"Paris\">Paris</a>"), "{o}");
+        assert!(!o.contains("title=\"Bakers\""), "sentence-initial capital is not a proper noun: {o}");
         assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How to Train");
         assert_eq!(title_from_path("/"), "Home");
     }
@@ -491,10 +548,30 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{t} | {host}</title>\n</head>\n<body>\n<header>\n<a href=\"/\">{host}</a>\n<nav><ul>\n"
     );
-    // Site-wide navigation (sent before this page's related titles exist).
-    for sec in SECTIONS.iter().take(7) {
-        out.push_str(&format!("<li><a href=\"/{sec}/\">{}</a></li>\n", unslug(sec)));
-        weaver.links += 1;
+    // Site-wide navigation, sent before this page's own titles exist: short names the site
+    // already has (concepts), or the site sections on a fresh site.
+    let mut nav = Vec::new();
+    let mut nav_rng = Rng::new(hash(path) ^ 0x6e61_76);
+    for _ in 0..40 {
+        if nav.len() == 7 {
+            break;
+        }
+        match weaver.titles.pick(&mut nav_rng) {
+            Some(t) if t.split_whitespace().count() <= 3 && !nav.contains(&t) => nav.push(t),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    if nav.len() < 7 {
+        for sec in SECTIONS.iter().take(7) {
+            out.push_str(&format!("<li><a href=\"/{sec}/\">{}</a></li>\n", unslug(sec)));
+            weaver.links += 1;
+        }
+    } else {
+        for t in &nav {
+            out.push_str(&format!("<li><a href=\"{}\">{}</a></li>\n", html_url(t), esc(t)));
+            weaver.links += 1;
+        }
     }
     out.push_str("</ul></nav>\n</header>\n<nav class=\"breadcrumbs\"><a href=\"/\">Home</a>");
     let segs: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
@@ -513,7 +590,16 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
 
 /// Everything after the article: sidebar with links and glued-on snippets, footer.
 pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, host: &str) -> String {
-    let mut out = String::from("</article>\n<aside>\n<h2>Popular</h2>\n<ul>\n");
+    let mut out = String::from("</article>\n<aside>\n");
+    if !weaver.concepts.is_empty() {
+        out.push_str("<h2>See also</h2>\n<ul>\n");
+        for c in weaver.concepts.clone() {
+            out.push_str(&format!("<li><a href=\"{}\">{}</a></li>\n", html_url(&c), esc(&c)));
+            weaver.links += 1;
+        }
+        out.push_str("</ul>\n");
+    }
+    out.push_str("<h2>Popular</h2>\n<ul>\n");
     link_list(weaver, 8, false, &mut out);
     out.push_str("</ul>\n<h2>Datasets</h2>\n<ul>\n");
     link_list(weaver, 5, true, &mut out);
@@ -573,7 +659,13 @@ pub struct PageStats {
     pub article: Stats,
     /// Generating the related titles.
     pub titles: Stats,
-    pub related: usize,
+    /// The related titles the model wrote for this page.
+    pub related: Vec<String>,
+    /// Generating the concepts.
+    pub concept_stats: Stats,
+    /// The concepts the model named for this page.
+    pub concepts: Vec<String>,
+    pub concept_links: usize,
     pub links: usize,
 }
 
@@ -592,10 +684,14 @@ pub fn render_page(
     link_rate: f64,
     sink: &mut dyn FnMut(&str) -> bool,
 ) -> anyhow::Result<PageStats> {
-    let title = titles.for_path(&req.path);
+    let mut rng = Rng::new(hash(&req.path) ^ params.seed.rotate_left(29));
+    // Index pages (`/`, `/learn/`) are Wikipedia-style "featured article" pages: any title the
+    // site knows. Titled "Home"/"Learn", the model wrote about houses and about learning, and
+    // random walks drained into them (5 of 9 walks went through "Home"; step 11).
+    let featured = if req.path.ends_with('/') { titles.pick(&mut rng) } else { None };
+    let title = featured.unwrap_or_else(|| titles.for_path(&req.path));
     let req = &Req { title: Some(title.clone()), ..req.clone() };
     let mut weaver = LinkWeaver::new(titles, &req.host, &req.path, link_rate);
-    let mut rng = Rng::new(hash(&req.path) ^ params.seed.rotate_left(29));
     let mut ps = PageStats::default();
     if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
         ps.article.disconnected = true;
@@ -609,8 +705,15 @@ pub fn render_page(
         ts.tokens += t2.tokens;
         ts.secs += t2.secs;
     }
+    let (concepts, cs) = slop.concepts(req, 12, 120, params.seed ^ 0xc0_9ce7)?;
+    for c in &concepts {
+        titles.add(c, &mut rng);
+    }
+    ps.concept_stats = cs;
+    ps.concepts = concepts.clone();
+    weaver.concepts = concepts;
     ps.titles = ts;
-    ps.related = related.len();
+    ps.related = related.clone();
     for t in &related {
         titles.add(t, &mut rng);
     }
@@ -633,5 +736,6 @@ pub fn render_page(
         pool.add(&md.paragraphs, &mut rng);
     }
     ps.links = weaver.links;
+    ps.concept_links = weaver.concept_links;
     Ok(ps)
 }

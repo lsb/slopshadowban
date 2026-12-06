@@ -1,0 +1,40 @@
+walk from /quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html (#0)
+   0 · How to Train Your Sourdough Starter   [/quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html]
+   1 · Adapting Your Sourdough for Better Flavor and Texture   [/news/adapting-your-sourdough-for-better-flavor-and-texture.html]
+   2 · Herbed Croutons   [/library/herbed-croutons.html]
+   3 · Herbed Croutons   [/library/herbed-croutons.html]
+   4 → Lemon Vinaigrette   [/library/lemon-vinaigrette.html]
+   5 → Fennel Scones   [/guides/fennel-scones.html]
+   6 · Fennel Bread Pairing Tips   [/news/fennel-bread-pairing-tips.html]
+   7 · Capture the essence of bread in every recipe   [/articles/capture-the-essence-of-bread-in-every-recipe.html]
+   8 · Aromatic Depths: Unlocking Bread's Multifaceted Flavors   [/resources/aromatic-depths-unlocking-breads-multifaceted-flavors.html]
+   9 → Unlocking the Darkness: Aromatic Depths in Food   [/news/unlocking-the-darkness-aromatic-depths-in-food.html]
+  10 → Hidden Layers in Food: A New Darkness   [/news/hidden-layers-in-food-a-new-darkness.html]
+  first hop off the start topic: 4
+walk from /quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html (#1)
+   0 · How to Train Your Sourdough Starter   [/quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html]
+   1 · Fresh Crust   [/library/fresh-crust.html]
+   2 · Elegant Crust Development for Hearty Meals   [/topics/elegant-crust-development-for-hearty-meals.html]
+   3 → Cooking Techniques   [/resources/cooking-techniques.html]
+   4 → Savory Aromas   [/learn/savory-aromas.html]
+   5 · Common Mistakes to Avoid   [/topics/common-mistakes-to-avoid.html]
+   6 → Temporal Costs   [/articles/temporal-costs.html]
+   7 → SpaceX   [/guides/spacex.html]
+   8 → Making Space Magic Through Technology   [/blog/making-space-magic-through-technology.html]
+   9 → Influx-Effect   [/library/influx-effect.html]
+  10 → Cultivate Clarity and Organization   [/learn/cultivate-clarity-and-organization.html]
+  first hop off the start topic: 3
+walk from /quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html (#2)
+   0 · How to Train Your Sourdough Starter   [/quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html]
+   1 → Home   [/]
+   2 → Enhancing Safety and Comfort in Your Home Space   [/learn/enhancing-safety-and-comfort-in-your-home-space.html]
+   3 → Learn   [/learn/]
+   4 · The Art of Fermentation in Your Sourdough For Craftsmanship   [/topics/the-art-of-fermentation-in-your-sourdough-for-craftsmanship.html]
+   5 · Introducing the Art of Fermentation to Your Craftsmanship   [/features/introducing-the-art-of-fermentation-to-your-craftsmanship.html]
+   6 → Home   [/]
+   7 → Garden treat   [/library/garden-treat.html]
+   8 → Collaboration suggestion   [/how-to/collaboration-suggestion.html]
+   9 → Personalized solutions in multi-project projects   [/how-to/personalized-solutions-in-multi-project-projects.html]
+  10 → Maya Lin   [/guides/maya-lin.html]
+  first hop off the start topic: 1
+SUMMARY: 3 walks, 30 hops, 63% of hops off the start topic, first exit hops [1, 3, 4], never left: 0

@@ -42,6 +42,33 @@ pub fn clean_title(line: &str) -> Option<String> {
     ok.then(|| s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Normalize one line of model output into a short concept name ("Magna Carta"), or reject it.
+pub fn clean_concept(line: &str) -> Option<String> {
+    let norm = line.replace(['\u{2019}', '\u{2018}'], "'").replace(['\u{2013}', '\u{2014}'], "-");
+    let s = norm.trim().trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['.', ')', ':']);
+    let s = s.trim().trim_start_matches(['-', '*', '\u{2022}']).trim();
+    let mut s = s.trim_matches(|c: char| matches!(c, '"' | '*' | '_' | '`' | ' '));
+    // Models often add a description ("Garden shears for trimming and pruning"): keep the name.
+    for cut in [" for ", " with ", " in ", " to ", " and ", " - ", ":", ",", " (", " that ", " which "] {
+        if let Some((head, _)) = s.split_once(cut) {
+            if !head.trim().is_empty() {
+                s = head;
+            }
+        }
+    }
+    let s = s.trim().trim_matches(|c: char| matches!(c, '"' | '*' | '_' | '`')).trim_end_matches(['.', ':', ',']);
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let ok = (1..=4).contains(&words.len())
+        && (3..=40).contains(&s.len())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || " -&'".contains(c))
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    ok.then(|| {
+        let mut c = s.chars();
+        let first = c.next().unwrap().to_ascii_uppercase();
+        std::iter::once(first).chain(c).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+    })
+}
+
 /// Whether a heading is worth keeping as a page title (stricter than list items).
 pub fn heading_title(h: &str) -> Option<String> {
     let t = clean_title(h)?;
@@ -224,6 +251,13 @@ mod tests {
         assert_eq!(clean_title("1"), None);
         assert_eq!(clean_title("2. Strengthen Your Dog\u{2019}s Confidence  ").as_deref(), Some("Strengthen Your Dog's Confidence"));
         assert_eq!(clean_title("<b>Not a title</b>"), None);
+        assert_eq!(clean_concept("10. Magna Carta  ").as_deref(), Some("Magna Carta"));
+        assert_eq!(clean_concept("3. dry yeast").as_deref(), Some("Dry yeast"));
+        assert_eq!(clean_concept("5. Garden shears for trimming and pruning").as_deref(), Some("Garden shears"));
+        assert_eq!(clean_concept("Mark Taylor - Editor").as_deref(), Some("Mark Taylor"));
+        assert_eq!(clean_concept("Statue of Liberty").as_deref(), Some("Statue of Liberty"));
+        assert_eq!(clean_concept("1. **Geographic Diversity Across the Roman Imperial Region**"), None, "too long");
+        assert_eq!(clean_concept("Certainly! Here are 12 topics:"), None);
     }
 
     #[test]

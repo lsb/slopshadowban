@@ -157,6 +157,16 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
             prefill: "1.",
             text_only: true,
         },
+        // Short names of connected things (Wikipedia-style link targets); see `Slop::concepts`.
+        ("concepts", _) => Prompt {
+            system: "You are a writer for {host}.",
+            // Concrete kinds only: asking for "people" gave invented names ("Emily Brown") and
+            // "ideas" gave abstractions ("Success"); walks sank into those (RESEARCH_LOG step 11).
+            user: "Name 12 places, objects, materials, foods, animals, events or inventions mentioned in the \
+                   encyclopedia article \"{title}\". Short names only, one to three words each, one per line.",
+            prefill: "1.",
+            text_only: true,
+        },
         // Everything that is neither HTML nor JSON (JSON is procedural: jsonslop).
         ("v3", _) => Prompt {
             system: "You are the web server for {host}. For each request, reply with only the {kind} content of the \
@@ -285,20 +295,25 @@ impl Slop {
     /// Ask the model for titles of pages related to `req.title`; stops after `n` usable ones.
     /// Lines cut off by the token limit are dropped.
     pub fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
-        self.related_titles_with("titles", req, n, max_tokens, seed)
+        self.list_with("titles", req, n, max_tokens, seed)
     }
 
-    pub fn related_titles_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
+    /// Short names of people, places, things and ideas connected to `req.title`.
+    pub fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
+        self.list_with("concepts", req, n, max_tokens, seed)
+    }
+
+
+    /// Run a one-item-per-line prompt and keep up to `n` usable items (cleaned as concepts for
+    /// variants starting with "concepts", else as titles).
+    pub fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
+        let clean = if variant.starts_with("concepts") { crate::titles::clean_concept } else { crate::titles::clean_title };
         let p = Params { max_tokens, min_tokens: 0, temp: 0.8, top_p: 0.95, seed };
         let (mut line, mut out) = (String::new(), Vec::new());
-        let debug = std::env::var_os("KLM_DEBUG_TITLES").is_some();
         let stats = self.respond(variant, req, Kind::Text, &p, &mut |piece| {
-            if debug {
-                eprint!("{piece}");
-            }
             for c in piece.chars() {
                 if c == '\n' {
-                    if let Some(t) = crate::titles::clean_title(&line) {
+                    if let Some(t) = clean(&line) {
                         out.push(t);
                     }
                     line.clear();
@@ -310,7 +325,7 @@ impl Slop {
         })?;
         if stats.tokens < max_tokens && out.len() < n {
             // Ended on its own: the last line is complete.
-            out.extend(crate::titles::clean_title(&line));
+            out.extend(clean(&line));
         }
         out.truncate(n);
         Ok((out, stats))

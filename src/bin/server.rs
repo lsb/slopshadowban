@@ -141,9 +141,9 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         .await;
         drop(permit);
         match res {
-            Ok(Ok(PageStats { article: s, titles: ts, related, links })) => eprintln!(
-                "#{id} {peer} {method} {uri} -> {}: {related} titles ({} tok, {:.2}s), article prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links, pool {}, site titles {}{}",
-                kind.name(), ts.tokens, ts.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.pool.len(), app2.titles.len(),
+            Ok(Ok(PageStats { article: s, titles: ts, related, links, concepts, concept_stats: cs, .. })) => eprintln!(
+                "#{id} {peer} {method} {uri} -> {}: {} titles ({} tok, {:.2}s), {} concepts ({} tok, {:.2}s), article prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links, pool {}, site titles {}{}",
+                kind.name(), related.len(), ts.tokens, ts.secs, concepts.len(), cs.tokens, cs.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.pool.len(), app2.titles.len(),
                 if s.disconnected { ", client disconnected" } else { "" }
             ),
             Ok(Err(e)) => eprintln!("#{id} {peer} {method} {uri}: error {e}"),

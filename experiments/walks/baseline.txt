@@ -1,0 +1,40 @@
+walk from /quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html (#0)
+   0 · How to Train Your Sourdough Starter   [/quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html]
+   1 · Balancing Act in Your Sourdough for Success   [/news/balancing-act-in-your-sourdough-for-success.html]
+   2 · Adapting Your Sourdough for Success and Creative Presentation   [/library/adapting-your-sourdough-for-success-and-creative-presentation.html]
+   3 → Home   [/]
+   4 · Variety and Inspiration: Sourdough for Artistic Success and Design   [/topics/variety-and-inspiration-sourdough-for-artistic-success-and-design.html]
+   5 · Discovering Inspiration Through Sourdough for Diverse Design   [/topics/discovering-inspiration-through-sourdough-for-diverse-design.html]
+   6 · Mastering Different Styles: Sourdough for Impressions and Creative Displays   [/news/mastering-different-styles-sourdough-for-impressions-and-creative-displays.html]
+   7 · Improving Artistry in Sourdough for Branding   [/features/improving-artistry-in-sourdough-for-branding.html]
+   8 · Elevating Brands through Artistry in Sourdough Processes   [/resources/elevating-brands-through-artistry-in-sourdough-processes.html]
+   9 · Understanding the Benefits of Artistry in Sourdough   [/news/understanding-the-benefits-of-artistry-in-sourdough.html]
+  10 · Preserving Flavor in Every Crumb: The Artistry Behind Sourdough   [/topics/preserving-flavor-in-every-crumb-the-artistry-behind-sourdough.html]
+  first hop off the start topic: 3
+walk from /quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html (#1)
+   0 · How to Train Your Sourdough Starter   [/quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html]
+   1 · Troubleshooting Common Challenges in Your Sourdough   [/library/troubleshooting-common-challenges-in-your-sourdough.html]
+   2 → Resources   [/resources/]
+   3 → Navigating the Information Landscape in Articles   [/topics/navigating-the-information-landscape-in-articles.html]
+   4 → Digital Journalism for Effective Articles   [/news/digital-journalism-for-effective-articles.html]
+   5 → Precision Journalism in a Digital Age with Insights   [/articles/precision-journalism-in-a-digital-age-with-insights.html]
+   6 → Synthesizing Journalism with Digital Innovation   [/how-to/synthesizing-journalism-with-digital-innovation.html]
+   7 · Innovative Journalism with Digital Tools   [/guides/innovative-journalism-with-digital-tools.html]
+   8 · Turning Innovation into Impact Through Digital Tools   [/guides/turning-innovation-into-impact-through-digital-tools.html]
+   9 · Types of Digital Tools and Their Applications   [/blog/types-of-digital-tools-and-their-applications.html]
+  10 · Communication and Collaboration Tools   [/guides/communication-and-collaboration-tools.html]
+  first hop off the start topic: 2
+walk from /quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html (#2)
+   0 · How to Train Your Sourdough Starter   [/quarterly-financials.html /history/roman-aqueducts.html /blog/how-to-train-your-sourdough-starter.html]
+   1 · The Art of Fermentation in Your Sourdough For Craftsmanship   [/topics/the-art-of-fermentation-in-your-sourdough-for-craftsmanship.html]
+   2 · Infusing Your Craft in a Sourdough Lifestyle   [/features/infusing-your-craft-in-a-sourdough-lifestyle.html]
+   3 · Artisanal Flour: Sourdough for Delicate Pastries   [/topics/artisanal-flour-sourdough-for-delicate-pastries.html]
+   4 → Resources   [/resources/]
+   5 → Collaborative Approaches in Resource Sharing   [/library/collaborative-approaches-in-resource-sharing.html]
+   6 → Collaborative Innovation in Resource Management   [/library/collaborative-innovation-in-resource-management.html]
+   7 → Practical Steps for Fostering Collaborative Collaboration in Efficient Problem-Solving   [/learn/practical-steps-for-fostering-collaborative-collaboration-in-efficient-problem-solving.html]
+   8 → Dynamic Problem-Solving in Teams for Better Results   [/news/dynamic-problem-solving-in-teams-for-better-results.html]
+   9 → Problem-Solving Strategies Focused on Team Collaboration   [/resources/problem-solving-strategies-focused-on-team-collaboration.html]
+  10 → Identifying and Analyzing Challenges   [/blog/identifying-and-analyzing-challenges.html]
+  first hop off the start topic: 4
+SUMMARY: 3 walks, 30 hops, 43% of hops off the start topic, first exit hops [2, 3, 4], never left: 0
