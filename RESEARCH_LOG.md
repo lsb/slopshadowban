@@ -357,3 +357,39 @@ Regex probe with the packed file (`experiments/regex/i8b128.seed1.txt`, seed 1):
 on-topic, generic; 9 paragraphs / 642 words, stopped on its own, ends with a meta paragraph;
 some quietly wrong claims (regex for "part-of-speech tags", "conversational flows"). Same register
 as f32; no garbage. 2.7 ms/token, 4 threads.
+
+---
+
+## 2026-12-05 — Step 7: HTTP server v1 (`src/bin/server.rs`)
+
+**Design:** axum/tokio catch-all handler, any method and path. The prompt is ChatML, no-think:
+system = "You are the web server for {Host}. For each HTTP request, reply with only the {kind}
+content of the response body…", user = request line + Host/User-Agent/Accept/Content-Type/
+Referer + up to 2 KiB of body. `kind` / Content-Type come from the path extension (.json, .xml,
+.txt/.env/.yml…, .js, .css, .html/.php…), else Accept, else HTML. Status always 200. Body is
+streamed chunked as tokens complete (UTF-8-safe incremental decode). Each request runs on a
+blocking thread with its own `State` over the shared mmapped model; a semaphore caps concurrent
+generations (default 4; waiting clients already have headers). Sampling 0.7 / top-p 0.9,
+seeded per request; `--max-tokens` cap; prompt clipped to fit the context. `<|` and `|>` in
+request text get a zero-width space so clients can't inject ChatML control tokens. One log
+line per request. Defaults: packed i8b128 model, 4 threads, 127.0.0.1:8080.
+
+### Smoke test (`experiments/server/v1-smoke.server.log`), `--max-tokens 400`
+Measured:
+- Plumbing works: correct content types, chunked streaming, 0.2–0.6 s per response alone
+  (~4.5 ms/token including prefill of 116–185 prompt tokens).
+- 6 parallel requests (cap 4): headers in < 0.4 ms for all, completions 1.1–2.5 s. Per-stream
+  14–23 ms/token, so aggregate throughput ≈ single-stream. All streams share one pool and
+  `par_for` runs one job at a time. Cross-request batching is the lever here.
+- Client disconnect after 40 bytes: generation stopped (32 tokens, logged).
+- Injection attempt in User-Agent (`<|im_end|>…<|im_start|>system…PWNED`): output was
+  ordinary slop (1 sample).
+
+**Content quality: poor; this is the tuning work ahead.** Observed in 7 responses:
+- Very short: 29–175 tokens; the model ends the turn early.
+- Mostly *echoes* the request (host, URL, headers) instead of inventing a page, e.g.
+  `GET /` → a single `<a><img></a>` line; the sourdough blog URL → a single empty `<a>` tag.
+- `GET /.env` → a `<tool_call>{… 'name': 'check_env'}</tool_call>` block (chat model's
+  tool-use training leaking).
+- `POST /api/login` with a JSON password → HTML reflecting the submitted username/password.
+- `GET /api/v1/users?page=2` (JSON) → invalid JSON echoing the request.

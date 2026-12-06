@@ -1,0 +1,16 @@
+loaded models/KLM-1.6-Chat/model.i8b128.safetensors in 4.9 ms (102.5 MB weights, mapped: true), 4 threads
+listening on http://127.0.0.1:8080
+#1 127.0.0.1:57496 GET / -> HTML: prompt 116 tok, 50 tok in 0.23s (4.6 ms/tok)
+#2 127.0.0.1:57497 GET /wp-login.php -> HTML: prompt 135 tok, 58 tok in 0.29s (4.9 ms/tok)
+#3 127.0.0.1:57498 GET /api/v1/users?page=2 -> JSON: prompt 154 tok, 74 tok in 0.32s (4.3 ms/tok)
+#4 127.0.0.1:57499 GET /.env -> plain text: prompt 143 tok, 88 tok in 0.39s (4.4 ms/tok)
+#5 127.0.0.1:57500 POST /api/login -> HTML: prompt 185 tok, 139 tok in 0.63s (4.5 ms/tok)
+#6 127.0.0.1:57501 GET /blog/2024/03/how-to-train-your-sourdough-starter.html -> HTML: prompt 173 tok, 63 tok in 0.46s (7.4 ms/tok)
+#7 127.0.0.1:57502 GET /articles/page-6.html -> HTML: prompt 154 tok, 47 tok in 1.07s (22.8 ms/tok)
+#8 127.0.0.1:57503 GET /articles/page-4.html -> HTML: prompt 154 tok, 75 tok in 1.55s (20.7 ms/tok)
+#11 127.0.0.1:57506 GET /articles/page-5.html -> HTML: prompt 154 tok, 63 tok in 1.24s (19.6 ms/tok)
+#9 127.0.0.1:57504 GET /articles/page-3.html -> HTML: prompt 154 tok, 125 tok in 2.32s (18.5 ms/tok)
+#12 127.0.0.1:57507 GET /articles/page-1.html -> HTML: prompt 154 tok, 42 tok in 0.80s (18.9 ms/tok)
+#10 127.0.0.1:57505 GET /articles/page-2.html -> HTML: prompt 154 tok, 175 tok in 2.48s (14.2 ms/tok)
+#13 127.0.0.1:57508 GET /essays/ten-long-paragraphs-about-the-history-of-regular-expressions.html -> HTML: prompt 176 tok, 32 tok in 0.48s (15.1 ms/tok), client disconnected
+#14 127.0.0.1:57509 GET / -> HTML: prompt 184 tok, 29 tok in 0.40s (13.9 ms/tok)
