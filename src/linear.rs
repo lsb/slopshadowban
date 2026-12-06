@@ -361,6 +361,10 @@ const L: usize = 16; // accumulator lanes: 4 NEON registers
 #[inline]
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     debug_assert_eq!(a.len(), b.len());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if a.len() == b.len() {
+        return wasm::dot(a, b);
+    }
     let n = a.len() / L * L;
     let mut acc = [0.0f32; L];
     for (ca, cb) in a[..n].chunks_exact(L).zip(b[..n].chunks_exact(L)) {
@@ -417,6 +421,10 @@ fn dot_f16(w: &[u16], x: &[f32]) -> f32 {
     #[cfg(target_arch = "aarch64")]
     if w.len() % 16 == 0 && w.len() == x.len() {
         return unsafe { neon::dot_f16(w.as_ptr(), x.as_ptr(), w.len() / 16) };
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if w.len() == x.len() {
+        return wasm::dot_f16(w, x);
     }
     let n = w.len() / L * L;
     let mut acc = [0.0f32; L];
@@ -501,6 +509,10 @@ fn decode_e4m3(w: &[u8], scale: &[f32], block: usize, out: &mut [f32]) {
 
 /// Symmetric int8 per block: scale = absmax / 127, q = round(x / scale).
 pub fn quantize_i8(x: &[f32], block: usize, q: &mut [i8], scale: &mut [f32]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if block % 16 == 0 && x.len() % block == 0 && q.len() == x.len() && scale.len() * block == x.len() {
+        return wasm::quantize_i8(x, block, q, scale);
+    }
     for ((xb, qb), s) in x.chunks(block).zip(q.chunks_mut(block)).zip(scale.iter_mut()) {
         let m = xb.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         *s = m / 127.0;
@@ -544,6 +556,10 @@ fn dot_i8(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], wblock: usize, xblock: usi
                 neon::dot_i8_nested(w.as_ptr(), ws.as_ptr(), x.as_ptr(), xs.as_ptr(), w.len() / wblock, wblock / 32)
             };
         }
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if xblock == 32 && wblock % 32 == 0 && w.len() == x.len() && ws.len() * wblock == w.len() && xs.len() * 32 == x.len() {
+        return wasm::dot_i8_nested(w, ws, x, xs, wblock / 32);
     }
     dot_i8_generic(w, ws, x, xs, wblock, xblock)
 }
@@ -958,6 +974,135 @@ mod neon {
             );
         }
         r
+    }
+}
+
+/// WebAssembly SIMD128 kernels (the browser build). Standard simd128 only: every current
+/// browser runs it. It has no fused multiply-add, so these multiply then add (on wasm,
+/// `f32::mul_add` is a call to libm's software `fmaf`).
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm {
+    use std::arch::wasm32::*;
+
+    #[inline(always)]
+    fn load<T>(c: &[T]) -> v128 {
+        debug_assert!(size_of_val(c) >= 16);
+        // SAFETY: the caller passes a chunk of at least 16 bytes; wasm loads need no alignment
+        unsafe { v128_load(c.as_ptr() as *const v128) }
+    }
+
+    #[inline(always)]
+    fn hsum(v: v128) -> f32 {
+        f32x4_extract_lane::<0>(v) + f32x4_extract_lane::<1>(v) + f32x4_extract_lane::<2>(v)
+            + f32x4_extract_lane::<3>(v)
+    }
+
+    /// a . b with 16 lanes of accumulators (as the portable `dot`), multiply then add.
+    #[inline]
+    pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+        let mut acc = [f32x4_splat(0.0); 4];
+        let (ca, cb) = (a.chunks_exact(16), b.chunks_exact(16));
+        let (ra, rb) = (ca.remainder(), cb.remainder());
+        for (ca, cb) in ca.zip(cb) {
+            for (k, acc) in acc.iter_mut().enumerate() {
+                *acc = f32x4_add(*acc, f32x4_mul(load(&ca[4 * k..]), load(&cb[4 * k..])));
+            }
+        }
+        let mut s = hsum(f32x4_add(f32x4_add(acc[0], acc[1]), f32x4_add(acc[2], acc[3])));
+        for (&p, &q) in ra.iter().zip(rb) {
+            s += p * q;
+        }
+        s
+    }
+
+    /// Four halves (u32 lanes holding a u16 each) to f32, as `super::f16_to_f32`.
+    #[inline(always)]
+    fn f16x4_to_f32(h: v128) -> v128 {
+        let bits = v128_or(i32x4_shl(v128_and(h, u32x4_splat(0x8000)), 16), i32x4_shl(v128_and(h, u32x4_splat(0x7fff)), 13));
+        f32x4_mul(bits, f32x4_splat(super::F16_REBIAS))
+    }
+
+    /// sum(f16 w[i] * x[i]), 16 per step into 4 accumulators, multiply then add.
+    #[inline]
+    pub fn dot_f16(w: &[u16], x: &[f32]) -> f32 {
+        let mut acc = [f32x4_splat(0.0); 4];
+        let (cw, cx) = (w.chunks_exact(16), x.chunks_exact(16));
+        let (rw, rx) = (cw.remainder(), cx.remainder());
+        for (cw, cx) in cw.zip(cx) {
+            let (h0, h1) = (load(cw), load(&cw[8..]));
+            let h = [u32x4_extend_low_u16x8(h0), u32x4_extend_high_u16x8(h0), u32x4_extend_low_u16x8(h1), u32x4_extend_high_u16x8(h1)];
+            for (k, acc) in acc.iter_mut().enumerate() {
+                *acc = f32x4_add(*acc, f32x4_mul(f16x4_to_f32(h[k]), load(&cx[4 * k..])));
+            }
+        }
+        let mut s = hsum(f32x4_add(f32x4_add(acc[0], acc[1]), f32x4_add(acc[2], acc[3])));
+        for (&p, &q) in rw.iter().zip(rx) {
+            s += super::f16_to_f32(p) * q;
+        }
+        s
+    }
+
+    /// `f32::round` (half away from zero; a libm call on wasm), exactly: trunc, then one step
+    /// away from zero where the dropped fraction is at least 1/2.
+    #[inline(always)]
+    fn round(v: v128) -> v128 {
+        let t = f32x4_trunc(v);
+        let up = f32x4_ge(f32x4_abs(f32x4_sub(v, t)), f32x4_splat(0.5));
+        let one = v128_or(v128_and(v, u32x4_splat(0x8000_0000)), f32x4_splat(1.0)); // copysign(1, v)
+        f32x4_add(t, v128_and(up, one))
+    }
+
+    /// `super::quantize_i8` for blocks of a multiple of 16, with the same results: the same
+    /// absmax (`pmax` ignores NaN like `f32::max`), scale, products and rounding; the
+    /// saturating narrowings match `as i8`.
+    pub fn quantize_i8(x: &[f32], block: usize, q: &mut [i8], scale: &mut [f32]) {
+        for ((xb, qb), s) in x.chunks_exact(block).zip(q.chunks_exact_mut(block)).zip(scale.iter_mut()) {
+            let (xb, qb) = (xb.as_chunks::<16>().0, qb.as_chunks_mut::<16>().0);
+            let mut mv = f32x4_splat(0.0);
+            for c in xb {
+                for k in 0..4 {
+                    mv = f32x4_pmax(mv, f32x4_abs(load(&c[4 * k..])));
+                }
+            }
+            let m = f32x4_extract_lane::<0>(mv).max(f32x4_extract_lane::<1>(mv)).max(f32x4_extract_lane::<2>(mv))
+                .max(f32x4_extract_lane::<3>(mv));
+            *s = m / 127.0;
+            let inv = f32x4_splat(if m > 0.0 { 127.0 / m } else { 0.0 });
+            for (c, qc) in xb.iter().zip(qb) {
+                let r: [v128; 4] = std::array::from_fn(|k| i32x4_trunc_sat_f32x4(round(f32x4_mul(load(&c[4 * k..]), inv))));
+                let v = i8x16_narrow_i16x8(i16x8_narrow_i32x4(r[0], r[1]), i16x8_narrow_i32x4(r[2], r[3]));
+                // SAFETY: qc is 16 bytes; wasm stores need no alignment
+                unsafe { v128_store(qc.as_mut_ptr() as *mut v128, v) };
+            }
+        }
+    }
+
+    /// Integer dot of 16 int8 pairs into 4 int32 lanes: sign-extend to i16, then
+    /// `i32x4.dot_i16x8_s` (pairwise products summed; exact).
+    #[inline(always)]
+    fn dot16(a: v128, b: v128) -> v128 {
+        i32x4_add(
+            i32x4_dot_i16x8(i16x8_extend_low_i8x16(a), i16x8_extend_low_i8x16(b)),
+            i32x4_dot_i16x8(i16x8_extend_high_i8x16(a), i16x8_extend_high_i8x16(b)),
+        )
+    }
+
+    /// Weight blocks of 32*`per` int8 with one scale `ws`, activation blocks of 32 with their
+    /// own scales `xs`: per weight block, inner = sum_j xs[j] * (int dot of block j);
+    /// acc += ws * inner (as `neon::dot_i8_nested`).
+    #[inline]
+    pub fn dot_i8_nested(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], per: usize) -> f32 {
+        let mut acc = f32x4_splat(0.0);
+        let mut blocks = w.chunks_exact(32).zip(x.chunks_exact(32)).zip(xs);
+        for &s in ws {
+            let mut inner = f32x4_splat(0.0);
+            for ((wb, xb), &sx) in blocks.by_ref().take(per) {
+                let d = i32x4_add(dot16(load(wb), load(xb)), dot16(load(&wb[16..]), load(&xb[16..])));
+                inner = f32x4_add(inner, f32x4_mul(f32x4_convert_i32x4(d), f32x4_splat(sx)));
+            }
+            acc = f32x4_add(acc, f32x4_mul(inner, f32x4_splat(s)));
+        }
+        hsum(acc)
     }
 }
 
