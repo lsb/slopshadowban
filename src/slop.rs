@@ -209,6 +209,29 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
             prefill: "1.",
             text_only: true,
         },
+        // Source-steering experiments (topicbench; not used by the site): ask for light subjects.
+        ("titles-light", _) => Prompt {
+            system: "You are a writer for {host}.",
+            user: "Suggest 12 titles for new articles related to \"{title}\". Each title should be 5 to 10 words, \
+                   about a light, everyday, family-friendly subject: hobbies, nature, food, travel, home, everyday \
+                   technology, local places, light history and culture. One title per line.",
+            prefill: "1.",
+            text_only: true,
+        },
+        ("concepts-noevents", _) => Prompt {
+            system: "You are a writer for {host}.",
+            user: "Name 12 places, objects, materials, foods, animals or inventions mentioned in the \
+                   encyclopedia article \"{title}\". Short names only, one to three words each, one per line.",
+            prefill: "1.",
+            text_only: true,
+        },
+        ("concepts-light", _) => Prompt {
+            system: "You are a writer for {host}.",
+            user: "Name 12 light, everyday, family-friendly places, objects, materials, foods, animals or inventions \
+                   mentioned in the encyclopedia article \"{title}\". Short names only, one to three words each, one per line.",
+            prefill: "1.",
+            text_only: true,
+        },
         // Everything that is neither HTML nor JSON (JSON is procedural: jsonslop).
         ("v3", _) => Prompt {
             system: "You are the web server for {host}. For each request, reply with only the {kind} content of the \

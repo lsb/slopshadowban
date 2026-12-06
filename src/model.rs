@@ -160,12 +160,14 @@ fn read_config(dir: &Path) -> Result<String> {
     std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("read {}/config.json", dir.display()))
 }
 
+#[derive(Clone)]
 enum LayerState {
     Attention { keys: Vec<f32>, values: Vec<f32> }, // (len, KV_DIM) each
     Gdn { s: Vec<f32>, windows: [Vec<f32>; 3] },   // (H, K, V); 3 x (CONV-1, C)
 }
 
 /// Decoding state of one sequence.
+#[derive(Clone)]
 pub struct State {
     pub tokens: Vec<u32>,
     docs: Vec<u32>,
