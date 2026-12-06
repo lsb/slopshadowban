@@ -950,9 +950,11 @@ in browsers, a leak); closed now.
 static host (S3 website hosting, GitHub Pages, Cloudflare Pages):
 - `index.html` and `404.html` (the same shell: hosts serve 404.html for unknown paths, so deep
   links and reloads start the shell, which renders the path it was opened at);
-- `favicon.ico`, `apple-touch-icon(-precomposed).png`: the logo, drawn by the wasm build at
-  site-build time (browsers ask the host for these before any script runs; identical bytes
-  to the server's);
+- the logo inline in the shell as `data:` URIs (`<link rel="icon">`, `apple-touch-icon`), drawn
+  by the wasm build at site-build time (same bytes as the server's `/favicon.ico`): no icon
+  files, so nothing asks the host for `/favicon.ico` (checked in Safari), at any base path.
+  (First version wrote root `favicon.ico`/`apple-touch-icon.png` files; the user pointed out
+  the HTML can link the icon directly, which also covers sub-path sites);
 - `_app/shell.js` (main thread), `_app/worker.js` (the wasm "server"), `_app/pkg/`;
 - `_app/model/`: the model in 16 MiB parts named by content hash (+ config, tokenizer,
   manifest); the worker streams parts in parallel straight into wasm memory and keeps them in
@@ -989,3 +991,7 @@ browser): procedural bodies (JSON parses, PNG/SVG/ICO), a full page (1024 articl
 (resolves `stopped` 0 ms after), a newer `generate` stopping an older one. ALL OK.
 Note: the newer generation's prompt prefill runs before its first pause, so the older one
 resolves 0.5–1.3 s later (harmless; the worker is busy either way).
+
+Sub-path deployment (`--base /slop/`, served by `web/serve.mjs … 8001 /slop/`), Safari: deep link
+`/slop/learn/tide-pools.html` → 404.html → the shell rendered "Tide Pools"; site links in the
+page rewritten to `/slop/…` (so open-in-new-tab works); all requests under `/slop/`.
