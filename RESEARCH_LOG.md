@@ -482,7 +482,8 @@ Link text read well, but a page links to whatever is in the list:
 `/quarterly-financials.html` could link to "Beginner's Guide to Practical Woodworking Skills".
 User: why not generate them at runtime? I hadn't measured the runtime cost before choosing the
 list. Measured: ~20–25 tokens per title, so ~12 titles ≈ 200–300 tokens ≈ 0.6–1.5 s per page
-(article: up to 1,024 tokens). Output kept in `experiments/slop-titles-fixedlist/`.
+(article: up to 1,024 tokens). The list and its outputs were deleted; outputs are in commit
+93b10b5 (`experiments/slop-titles-fixedlist/`).
 
 ### Now: per-page related titles
 `render_page`: send the frame head (nav = site sections, since no titles exist yet) → ask the
@@ -532,3 +533,12 @@ Earlier crawls may have had silently wrong logits from this; I can't tell after 
 
 Speed note: decode measured 2.1–2.4 ms/tok at the start of this step and 3.3–5.8 ms/tok in
 later runs, for the old commit too (A/B'd), so it isn't this step's code; I haven't found the cause.
+
+### Cleanup: dead code removed (git history has it)
+Deleted, since nothing uses them any more: the v1/v2 HTML prompts, `page_head`, the v2
+link-weaver ending (`LinkWeaver::finish`, `</body>` detection) and the `</bo`/`</ht` token ban
+(`completes`); the LLM-JSON path (JSON prompt, grammar-constrained decoding, the `json.rs`
+automaton; JSON is procedural); `Words::from_tokenizer`; the titles t1 prompt; slopbench's
+v1/v2/`--json llm` modes. The v1/v2/LLM-JSON measurements above stay as written; the code is in
+commit 93b10b5 and earlier. Check: slopbench after the cleanup gives the same token, link and
+title counts as before it on all 6 pages (same seeds).

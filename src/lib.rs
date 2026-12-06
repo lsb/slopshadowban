@@ -1,6 +1,5 @@
 pub mod buf;
 pub mod htmlslop;
-pub mod json;
 pub mod jsonslop;
 pub mod linear;
 pub mod model;

@@ -51,19 +51,6 @@ impl Words {
     pub fn from_list(s: &str) -> Self {
         Words { words: s.lines().map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect() }
     }
-
-    /// Whole-word tokens ("Ġword" in byte-level BPE) of 3+ lowercase ASCII letters.
-    pub fn from_tokenizer(tok: &tokenizers::Tokenizer) -> Self {
-        let mut words: Vec<String> = tok
-            .get_vocab(false)
-            .into_keys()
-            .filter_map(|t| t.strip_prefix('Ġ').map(str::to_string))
-            .filter(|w| w.len() >= 3 && w.bytes().all(|b| b.is_ascii_lowercase()))
-            .collect();
-        words.sort();
-        words.dedup();
-        Words { words }
-    }
 }
 
 pub struct JsonSlop<'a> {
@@ -271,7 +258,6 @@ mod tests {
             assert_eq!(a, b, "same URL, same document");
             let v: serde_json::Value = serde_json::from_str(&a).expect("valid JSON");
             assert!(v.as_object().unwrap().len() >= 30);
-            assert!(crate::json::accepts(a.trim_end()), "our subset accepts it too");
             let titles = crate::titles::Titles::new(10);
             let mut r = Rng::new(0);
             titles.add("Tomato Yields in Small Gardens", &mut r);

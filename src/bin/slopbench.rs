@@ -1,12 +1,13 @@
 //! Run a fixed set of requests through the slop generator and measure the results.
-//! usage: slopbench [--variant v1] [--format FILE|SPEC] [--max-tokens 1024] [--min-tokens 0]
-//!                  [--threads 4] [--json llm|code] [--out experiments/slop]
+//! HTML: `render_page` (titles + article + frame); JSON: procedural `JsonSlop`.
+//! usage: slopbench [--variant v3] [--format FILE|SPEC] [--max-tokens 1024] [--min-tokens 400]
+//!                  [--threads 4] [--out experiments/slop]
 use anyhow::Result;
 use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
 use slopshadowban::titles::Titles;
-use slopshadowban::htmlslop::{LinkWeaver, SnippetPool, render_page};
-use slopshadowban::slop::{Flow, Kind, Params, Req, Slop};
+use slopshadowban::htmlslop::{SnippetPool, render_page};
+use slopshadowban::slop::{Kind, Params, Req, Slop};
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -84,8 +85,8 @@ fn walk(v: &serde_json::Value, c: &mut JsonCounts) {
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let (mut variant, mut format, mut out_dir) = ("v1".to_string(), "models/KLM-1.6-Chat/model.i8b128.safetensors".to_string(), "experiments/slop".to_string());
-    let (mut max_tokens, mut min_tokens, mut threads, mut json_mode) = (1024usize, 0usize, 4usize, "code".to_string());
+    let (mut variant, mut format, mut out_dir) = ("v3".to_string(), "models/KLM-1.6-Chat/model.i8b128.safetensors".to_string(), "experiments/slop".to_string());
+    let (mut max_tokens, mut min_tokens, mut threads) = (1024usize, 400usize, 4usize);
     while let Some(a) = args.next() {
         let mut val = || args.next().expect("missing value");
         match a.as_str() {
@@ -94,7 +95,6 @@ fn main() -> Result<()> {
             "--max-tokens" => max_tokens = val().parse()?,
             "--min-tokens" => min_tokens = val().parse()?,
             "--threads" => threads = val().parse()?,
-            "--json" => json_mode = val(),
             "--out" => out_dir = val(),
             _ => anyhow::bail!("unknown argument {a:?}"),
         }
@@ -107,7 +107,7 @@ fn main() -> Result<()> {
     let slop = Slop::new(model, tok)?;
     let pool = SnippetPool::builtin(400);
     let titles = Titles::new(5000);
-    let run = format!("{variant}-min{min_tokens}-json{json_mode}");
+    let run = format!("{variant}-min{min_tokens}");
     let out = std::path::Path::new(&out_dir).join(&run);
     std::fs::create_dir_all(&out)?;
     let mut tsv = String::from("i\tpath\tkind\tbytes\ttokens\tsecs\tms_per_tok\tlinks\tinternal\tjson_links\twords\tclosed\tjson_valid\tkeys\tarrays\tints\tjson_html_links\tjson_json_links\ttitle_tokens\ttitle_secs\trelated\n");
@@ -118,38 +118,21 @@ fn main() -> Result<()> {
         let mut text = String::new();
         let mut title_cols = String::from("\t\t\t");
         let t0 = Instant::now();
-        let (tokens, secs) = if kind == Kind::Html && variant.as_str() >= "v3" {
-            let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
-            let ps = render_page(&slop, &variant, &req, &p, &titles, &pool, 0.12, &mut |piece| {
-                text.push_str(piece);
-                true
-            })?;
-            title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related);
-            (ps.article.tokens, ps.article.secs)
-        } else if kind == Kind::Json && json_mode == "code" {
-            text = JsonSlop::new(&words, &req.host, path, 16_000).with_titles(&titles).generate();
-            (0, t0.elapsed().as_secs_f64())
-        } else {
-            let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
-            // v2+: weave links into HTML and close the page ourselves
-            let weave = kind == Kind::Html && variant != "v1";
-            let mut weaver = LinkWeaver::new(&titles, &req.host, path, 0.12);
-            let mut raw = String::new();
-            let s = slop.respond(&variant, &req, kind, &p, &mut |piece| {
-                raw.push_str(piece);
-                if weave {
-                    text.push_str(&weaver.push(piece));
-                    if weaver.closed { Flow::Stop } else { Flow::Go }
-                } else {
+        let (tokens, secs) = match kind {
+            Kind::Html => {
+                let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
+                let ps = render_page(&slop, &variant, &req, &p, &titles, &pool, 0.12, &mut |piece| {
                     text.push_str(piece);
-                    Flow::Go
-                }
-            })?;
-            if weave {
-                text.push_str(&weaver.finish());
+                    true
+                })?;
+                title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related);
+                (ps.article.tokens, ps.article.secs)
             }
-            std::fs::write(out.join(format!("{i:02}.raw.txt")), &raw)?;
-            (s.tokens, s.secs)
+            Kind::Json => {
+                text = JsonSlop::new(&words, &req.host, path, 16_000).with_titles(&titles).generate();
+                (0, t0.elapsed().as_secs_f64())
+            }
+            _ => anyhow::bail!("slopbench covers HTML and JSON only"),
         };
         let ext = if kind == Kind::Json { "json" } else { "html" };
         std::fs::write(out.join(format!("{i:02}.{ext}")), &text)?;

@@ -35,13 +35,8 @@ pub fn esc(s: &str) -> String {
     o
 }
 
-/// The opening of every page, up to the start of the first paragraph the model writes.
-pub fn page_head(title: &str) -> String {
-    format!("<!DOCTYPE html>\n<html>\n<head>\n<title>{title}</title>\n</head>\n<body>\n<h1>{title}</h1>\n<p>")
-}
-
-/// Streaming rewriter of model HTML: wraps some words outside tags in links, drops anything
-/// from `</body>` / `</html>` on, and tells the caller when that happened.
+/// Streaming link weaver over HTML (the rendered article and glued-on snippets): wraps some
+/// words outside tags and existing links in links to related pages and JSON.
 pub struct LinkWeaver<'a> {
     rng: Rng,
     /// Site-wide titles (everything the model has named so far).
@@ -58,7 +53,6 @@ pub struct LinkWeaver<'a> {
     /// Inside <title>, <style>, <script>, <h1>: never link.
     in_skip: bool,
     word: String,
-    pub closed: bool,
     pub links: usize,
 }
 
@@ -76,7 +70,6 @@ impl<'a> LinkWeaver<'a> {
             in_anchor: false,
             in_skip: false,
             word: String::new(),
-            closed: false,
             links: 0,
         }
     }
@@ -126,7 +119,6 @@ impl<'a> LinkWeaver<'a> {
         match name.as_str() {
             "a" => self.in_anchor = !closing,
             "title" | "style" | "script" | "h1" => self.in_skip = !closing,
-            "body" | "html" if closing => self.closed = true,
             _ => {}
         }
     }
@@ -135,17 +127,11 @@ impl<'a> LinkWeaver<'a> {
     pub fn push(&mut self, piece: &str) -> String {
         let mut out = String::new();
         for c in piece.chars() {
-            if self.closed {
-                break;
-            }
             if self.in_tag {
-                // Tags are buffered until '>' so a split `</body>` is still recognized.
+                // Tags are buffered until '>' so a tag split across pieces is still recognized.
                 if c == '>' {
                     self.in_tag = false;
                     self.end_tag();
-                    if self.closed {
-                        break; // drop it; finish() writes our own ending
-                    }
                     out.push('<');
                     out.push_str(&self.tag);
                     out.push('>');
@@ -166,25 +152,6 @@ impl<'a> LinkWeaver<'a> {
         }
         out
     }
-
-    /// The rest of the page: pending word, link lists, closing tags.
-    pub fn finish(&mut self) -> String {
-        let mut out = String::new();
-        if !self.closed {
-            self.flush_word(&mut out);
-            if self.in_tag {
-                out.push('<');
-                out.push_str(&self.tag);
-                out.push('>');
-            }
-        }
-        out.push_str("\n<h2>Related pages</h2>\n<ul>\n");
-        link_list(self, 12, false, &mut out);
-        out.push_str("</ul>\n<h2>Data</h2>\n<ul>\n");
-        link_list(self, 6, true, &mut out);
-        out.push_str("</ul>\n</body>\n</html>\n");
-        out
-    }
 }
 
 #[cfg(test)]
@@ -197,16 +164,16 @@ mod tests {
         let mut w = LinkWeaver::new(&titles, "h", "/p", 1.0); // link every eligible word
         w.related = ["Hello Wonderful Alphas", "The World of Betas", "Gammas for Everyone"].map(String::from).to_vec();
         let mut out = w.push("<title>Some Title</title><p>Hello wonderful <a href=\"/x\">existing link</a> world</p>");
-        out += &w.push("<p>more text here</bo");
-        out += &w.push("dy></html> trailing");
-        assert!(w.closed);
+        out += &w.push("<p>alphas betas</p");
+        out += &w.push("><h2>Gammas</h2>");
         assert!(out.contains("<title>Some Title</title>"), "{out}");
         assert!(out.contains("<a href=\"/x\">existing link</a>"), "{out}");
         assert!(out.contains("href=\"/") && out.contains("title=\"Hello Wonderful Alphas\">Hello</a>"), "{out}");
         assert!(out.contains(">Hello</a>") && out.contains(">wonderful</a>") && out.contains(">world</a>"), "{out}");
-        assert!(!out.contains("</body>") && !out.contains("trailing"), "{out}");
-        let end = w.finish();
-        assert!(end.ends_with("</html>\n") && end.matches("<a href").count() == 6, "lists hold distinct titles: 3 + 3");
+        assert!(out.contains(">betas</a></p><h2><a href") && out.contains(">Gammas</a></h2>"), "{out}");
+        let mut list = String::new();
+        link_list(&mut w, 8, false, &mut list);
+        assert_eq!(list.matches("<a href").count(), 3, "lists hold distinct titles");
         assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How to Train");
         assert_eq!(title_from_path("/"), "Home");
     }
