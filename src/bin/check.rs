@@ -1,6 +1,6 @@
 //! Compare the Rust port with golden outputs from the PyTorch reference (reference/golden.py).
 use anyhow::Result;
-use slopshadowban::model::{Format, Model, State, VOCAB};
+use slopshadowban::model::{Model, State, VOCAB};
 use std::time::Instant;
 
 fn argmax_suppressed(l: &[f32]) -> u32 {
@@ -19,8 +19,7 @@ fn main() -> Result<()> {
     let dir = std::path::PathBuf::from(args.get(1).map(String::as_str).unwrap_or("models/KLM-1.6"));
     let gdir = args.get(2).cloned().unwrap_or("golden".into());
     let t0 = Instant::now();
-    let format: Format = args.get(3).map(String::as_str).unwrap_or("f32").parse()?;
-    let model = Model::load(&dir, format)?;
+    let model = Model::open(&dir, args.get(3).map(String::as_str).unwrap_or("f32"))?;
     println!("loaded in {:?}", t0.elapsed());
     let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
     let mut ok = true;

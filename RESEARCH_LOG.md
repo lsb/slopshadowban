@@ -301,3 +301,53 @@ from the f32 sample after 128 characters (expected with sampling).
 
 **Current best config: `--format i8b32` with `KLM_QUANT_EXCEPT=lm_head`.** 1.125 B/weight
 for the body; the most accurate quantized option and the fastest on this machine.
+
+---
+
+## 2026-12-05 — Step 6: Serialized int8 model under 100 MiB, memory-mapped zero-copy
+
+**Constraints from the user:** file ≤ **100 MiB** (104,857,600 bytes); nothing stored above
+**f16 precision** (block scales, embedding, tables, norms, conv taps, biases all ≤ f16;
+arithmetic stays f32).
+
+### Size budget (from tensor shapes)
+Linear matrices 91.26 M params, n-gram tables 5.22 M, embedding (= tied lm_head) 2.13 M, small
+tensors 0.21 M, n-gram keys 0.16 M (integers, 0.80 MB). At 1 byte/param everything would be
+≥ 98.6 MB before scales/keys, ≈ 101 MB in total, so "< 100 MB" (decimal) needs < 8 bits
+somewhere; 100 MiB does not.
+
+### New pieces
+- `QuantSpec` (src/quant.rs): `"<linear>,lm=<fmt>,emb=<table>,ng=<table>,sm=f16"`.
+- int8 linears now store **f16 block scales**. Blocks 16/32/64/128/row; activations stay in
+  blocks of 32. New `sdot` kernel for weight blocks spanning several activation blocks.
+- `Table` for embedding/n-gram rows: f32 / f16 / int8 per-row / int4 per-row (f16 scales).
+- `convert` writes a safetensors file (`klm.format = klm-quant-1` metadata, spec, source);
+  `Model::load_packed` memory-maps it; `Buf<T>` = owned or borrowed-from-mmap slice. The safetensors
+  crate sorts tensors by descending dtype alignment and pads the header to 8 (checked in its
+  source), so views are aligned; the loader still checks and copies if not.
+  `--format` in all bins takes a spec or a `.safetensors` path. `compare` = max |Δlogit|.
+
+### Measured: accuracy vs size (KL vs f32, README 7,106 tokens; total = weights + 1.21 MB)
+
+| spec (all with lm=f16, emb=f16 shared) | total | KL | top-1 |
+|---|---|---|---|
+| i8b32, ng=f16 | 112.9 MB | 0.00059 | 98.72% |
+| i8b32, ng=i8 | 107.97 MB | 0.00058 | 98.63% |
+| i8b32, ng=i4 | 105.37 MB | 0.00296 | 97.72% |
+| i8b64, ng=i8 | 105.12 MB (just over) | 0.00065 | 98.47% |
+| i8b64, ng=i4 | 102.52 MB | 0.00301 | 97.33% |
+| **i8b128, ng=i8** | **103.70 MB** | **0.00074** | **98.49%** |
+| i8row, ng=i8 | 102.61 MB | 0.00122 | 97.97% |
+
+f16 vs f32 block scales: no measurable difference (i8b32,lm=f16: KL 0.00059 both). n-gram tables:
+int8 free, int4 costs ~5× KL.
+
+### Measured: the packed file `models/KLM-1.6-Chat/model.i8b128.safetensors` (gitignored)
+- **103,778,724 bytes = 98.97 MiB**, 770 tensors.
+- Logits **bitwise identical** to load-time quantization with `i8b128,lm=f16,emb=f16,ng=i8,sm=f16`
+  over 7,113 tokens (`compare`).
+- KL vs f32 0.00075, top-1 98.51% (f16 small tensors: 0.00074 → 0.00075).
+- Load **2.2 ms** (was ~100 ms quantizing from f32), every weight mapped, **peak RSS ≈ 135 MB**
+  (was 546 MB).
+- Decode, 4 threads, alternating runs vs an i8b32 file: i8b128 2.1/2.8/2.9/2.8 ms,
+  i8b32 2.7/3.2/2.9/3.5 ms. b128 is not slower; the difference is within the noise.

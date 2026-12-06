@@ -7,6 +7,10 @@
 
 use anyhow::{Context, Result, bail};
 pub use crate::linear::Format;
+pub use crate::quant::QuantSpec;
+use crate::buf::Buf;
+use crate::linear::{f16_to_f32, f32_to_f16};
+use crate::quant::{Table, TableData, TableFormat};
 use crate::linear::{Linear, dot};
 
 #[derive(Clone, Copy)]
@@ -83,12 +87,12 @@ struct Block {
 }
 
 pub struct Model {
-    embed: Vec<f32>, // (VOCAB, DIM)
-    lm_head: Linear, // tied to embed
+    embed: Table,    // (VOCAB, DIM) input lookup
+    lm_head: Linear, // tied to embed: same weights, stored per spec.lm_head
     bigram_keys: Vec<i64>,
     trigram_keys: Vec<i64>,
-    bigram: Vec<f32>,
-    trigram: Vec<f32>,
+    bigram: Table,
+    trigram: Table,
     bigram_proj: Linear,
     trigram_proj: Linear,
     blocks: Vec<Block>,
@@ -98,6 +102,17 @@ pub struct Model {
     rope_scale: f32,
     /// Context length the model was trained for (2048 base, 32768 chat).
     pub max_context: usize,
+    /// Memory map the weights may borrow from; must outlive them (it is dropped with the model).
+    _map: memmap2::Mmap,
+}
+
+/// Memory-map a safetensors file. The 'static lifetime is a promise kept by `Model`, which
+/// owns the map for as long as any weight borrowed from it.
+fn map_safetensors(path: &Path) -> Result<(memmap2::Mmap, SafeTensors<'static>)> {
+    let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let map = unsafe { memmap2::Mmap::map(&file)? };
+    let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(map.as_ptr(), map.len()) };
+    Ok((map, SafeTensors::deserialize(bytes)?))
 }
 
 enum LayerState {
@@ -141,15 +156,43 @@ impl Default for State {
     }
 }
 
-struct Weights<'a>(SafeTensors<'a>, Format);
+/// Where weights come from: the original f32 checkpoint (quantized at load per `QuantSpec`), or
+/// a file written by `convert` (viewed in place, zero-copy, from a memory map).
+enum Weights {
+    F32(SafeTensors<'static>, QuantSpec),
+    Packed(SafeTensors<'static>),
+}
 
-impl Weights<'_> {
+/// Format tag in a packed file's safetensors metadata.
+pub const PACKED_FORMAT: &str = "klm-quant-1";
+
+impl Weights {
+    fn st(&self) -> &SafeTensors<'static> {
+        match self {
+            Weights::F32(st, _) | Weights::Packed(st) => st,
+        }
+    }
+
+    fn tensor(&self, name: &str) -> Result<safetensors::tensor::TensorView<'static>> {
+        let full = match self {
+            Weights::F32(..) => format!("model.{name}"),
+            Weights::Packed(_) => name.to_string(),
+        };
+        self.st().tensor(&full).with_context(|| format!("missing tensor {full}"))
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.st().tensor(name).is_ok()
+    }
+
     /// Ablation: with KLM_QUANT_ONLY=<substring>, only matrices whose name contains it use the
     /// requested format; with KLM_QUANT_EXCEPT=<substring>, those matrices don't. The others
-    /// use f16 (lossless for this model, measured).
+    /// use f16 (lossless for this model, measured). Only for the f32 source.
     fn fmt_for(&self, name: &str) -> Format {
-        if matches!(self.1, Format::F32 | Format::Blas) {
-            return self.1;
+        let Weights::F32(_, spec) = self else { unreachable!() };
+        let f = if name == "lm_head" { spec.lm_head } else { spec.linear };
+        if matches!(f, Format::F32 | Format::Blas) {
+            return f;
         }
         if let Ok(pat) = std::env::var("KLM_QUANT_ONLY") {
             if !name.contains(&pat) {
@@ -161,19 +204,38 @@ impl Weights<'_> {
                 return Format::F16;
             }
         }
-        self.1
+        f
     }
 
-    fn f32(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
-        let t = self.0.tensor(&format!("model.{name}")).with_context(|| format!("missing {name}"))?;
+    /// An f32 tensor from the original checkpoint, exactly as stored.
+    fn raw_f32(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+        let t = self.tensor(name)?;
         if t.dtype() != Dtype::F32 || t.shape() != shape {
             bail!("{name}: expected F32 {shape:?}, got {:?} {:?}", t.dtype(), t.shape());
         }
         Ok(t.data().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect())
     }
 
+    /// A small tensor (norms, conv taps, biases, gates) as f32. Packed files store it as f16;
+    /// the f32 source rounds through f16 too when the spec says `sm=f16`.
+    fn f32(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+        match self {
+            Weights::F32(_, spec) => {
+                let v = self.raw_f32(name, shape)?;
+                Ok(if spec.small_f16 { v.iter().map(|&x| f16_to_f32(f32_to_f16(x))).collect() } else { v })
+            }
+            Weights::Packed(_) => {
+                let t = self.tensor(name)?;
+                if t.dtype() != Dtype::F16 || t.shape() != shape {
+                    bail!("{name}: expected F16 {shape:?}, got {:?} {:?}", t.dtype(), t.shape());
+                }
+                Ok(t.data().chunks_exact(2).map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]]))).collect())
+            }
+        }
+    }
+
     fn keys(&self, name: &str) -> Result<Vec<i64>> {
-        let t = self.0.tensor(&format!("model.{name}"))?;
+        let t = self.tensor(name)?;
         Ok(match t.dtype() {
             Dtype::I32 => t.data().chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()) as i64).collect(),
             Dtype::I64 => t.data().chunks_exact(8).map(|b| i64::from_le_bytes(b.try_into().unwrap())).collect(),
@@ -181,8 +243,32 @@ impl Weights<'_> {
         })
     }
 
+    fn view<T: crate::buf::Pod>(&self, name: &str, dtype: Dtype, shape: &[usize]) -> Result<Buf<T>> {
+        let t = self.tensor(name)?;
+        if t.dtype() != dtype || t.shape() != shape {
+            bail!("{name}: expected {dtype:?} {shape:?}, got {:?} {:?}", t.dtype(), t.shape());
+        }
+        Ok(unsafe { crate::buf::view::<T>(t.data()) })
+    }
+
     fn linear(&self, name: &str, out: usize, inp: usize) -> Result<Linear> {
-        Ok(Linear::new(self.f32(&format!("{name}.weight"), &[out, inp])?, out, inp, self.fmt_for(name)))
+        match self {
+            Weights::F32(..) => Ok(Linear::new(self.raw_f32(&format!("{name}.weight"), &[out, inp])?, out, inp, self.fmt_for(name))),
+            Weights::Packed(_) => {
+                if self.has(&format!("{name}.q")) {
+                    let s = self.tensor(&format!("{name}.s"))?;
+                    let nb = *s.shape().last().unwrap_or(&0);
+                    Ok(Linear::from_i8(
+                        self.view(&format!("{name}.q"), Dtype::I8, &[out, inp])?,
+                        self.view(&format!("{name}.s"), Dtype::F16, &[out, nb])?,
+                        out,
+                        inp,
+                    ))
+                } else {
+                    Ok(Linear::from_f16(self.view(&format!("{name}.weight"), Dtype::F16, &[out, inp])?, out, inp))
+                }
+            }
+        }
     }
 
     fn linear_bias(&self, name: &str, out: usize, inp: usize) -> Result<Linear> {
@@ -190,11 +276,96 @@ impl Weights<'_> {
         l.b = Some(self.f32(&format!("{name}.bias"), &[out])?);
         Ok(l)
     }
+
+    fn table(&self, name: &str, rows: usize, dim: usize, format: TableFormat) -> Result<Table> {
+        match self {
+            Weights::F32(..) => Ok(Table::new(self.raw_f32(&format!("{name}.weight"), &[rows, dim])?, rows, dim, format)),
+            Weights::Packed(_) => {
+                let data = if self.has(&format!("{name}.q")) {
+                    TableData::I8 {
+                        q: self.view(&format!("{name}.q"), Dtype::I8, &[rows, dim])?,
+                        scale: self.view(&format!("{name}.s"), Dtype::F16, &[rows])?,
+                    }
+                } else if self.has(&format!("{name}.q4")) {
+                    TableData::I4 {
+                        q: self.view(&format!("{name}.q4"), Dtype::U8, &[rows, dim / 2])?,
+                        scale: self.view(&format!("{name}.s"), Dtype::F16, &[rows])?,
+                    }
+                } else {
+                    TableData::F16(self.view(&format!("{name}.weight"), Dtype::F16, &[rows, dim])?)
+                };
+                Ok(Table { rows, dim, data })
+            }
+        }
+    }
+
+    /// The input embedding table and the tied output projection.
+    fn embed_and_head(&self) -> Result<(Table, Linear)> {
+        match self {
+            Weights::F32(_, spec) => {
+                let e = self.raw_f32("embed.weight", &[VOCAB, DIM])?;
+                Ok((Table::new(e.clone(), VOCAB, DIM, spec.embed), Linear::new(e, VOCAB, DIM, self.fmt_for("lm_head"))))
+            }
+            Weights::Packed(_) => {
+                if self.has("embed.weight") && !self.has("lm_head.weight") && !self.has("lm_head.q") {
+                    // One f16 tensor serves both.
+                    let v: Buf<u16> = self.view("embed.weight", Dtype::F16, &[VOCAB, DIM])?;
+                    Ok((Table { rows: VOCAB, dim: DIM, data: TableData::F16(v.clone()) }, Linear::from_f16(v, VOCAB, DIM)))
+                } else {
+                    Ok((self.table("embed", VOCAB, DIM, TableFormat::F16)?, self.linear("lm_head", VOCAB, DIM)?))
+                }
+            }
+        }
+    }
 }
 
 impl Model {
-    /// Load from a Hugging Face model directory (config.json + model.safetensors).
-    pub fn load(dir: &Path, format: Format) -> Result<Self> {
+    /// Load from a Hugging Face model directory (config.json + model.safetensors), quantizing
+    /// per `spec`.
+    pub fn load(dir: &Path, spec: QuantSpec) -> Result<Self> {
+        let (map, st) = map_safetensors(&dir.join("model.safetensors"))?;
+        Self::build(dir, Weights::F32(st, spec), map)
+    }
+
+    /// Load a file written by `convert`, viewing its weights in place. config.json is read
+    /// from the same directory.
+    pub fn load_packed(path: &Path) -> Result<Self> {
+        let (map, st) = map_safetensors(path)?;
+        let meta = SafeTensors::read_metadata(&map[..])?.1;
+        let fmt = meta.metadata().as_ref().and_then(|m| m.get("klm.format").cloned());
+        if fmt.as_deref() != Some(PACKED_FORMAT) {
+            bail!("{}: not a {PACKED_FORMAT} file (klm.format = {fmt:?})", path.display());
+        }
+        let dir = path.parent().unwrap_or(Path::new("."));
+        Self::build(dir, Weights::Packed(st), map)
+    }
+
+    /// `--format` argument of the binaries: a spec like "i8b128,lm=f16,emb=f16,ng=i8", or the
+    /// path of a packed `.safetensors` file.
+    pub fn open(dir: &Path, format: &str) -> Result<Self> {
+        if format.ends_with(".safetensors") {
+            Self::load_packed(Path::new(format))
+        } else {
+            Self::load(dir, format.parse()?)
+        }
+    }
+
+    /// Whether every quantized weight is viewed from the memory map (no copies).
+    pub fn fully_mapped(&self) -> bool {
+        let mut ok = self.lm_head.is_mapped() && self.embed.is_mapped() && self.bigram.is_mapped()
+            && self.trigram.is_mapped() && self.bigram_proj.is_mapped() && self.trigram_proj.is_mapped();
+        for blk in &self.blocks {
+            ok &= blk.ffn_gate.is_mapped() && blk.ffn_up.is_mapped() && blk.ffn_down.is_mapped();
+            ok &= match &blk.mixer {
+                Mixer::Attention(a) => [&a.q_proj, &a.k_proj, &a.v_proj, &a.gate_proj, &a.o_proj].iter().all(|l| l.is_mapped()),
+                Mixer::Gdn(g) => [&g.q_proj, &g.k_proj, &g.v_proj, &g.f_proj0, &g.f_proj1, &g.b_proj, &g.w_proj, &g.g_proj0, &g.g_proj1, &g.o_proj]
+                    .iter().all(|l| l.is_mapped()),
+            };
+        }
+        ok
+    }
+
+    fn build(dir: &Path, w: Weights, map: memmap2::Mmap) -> Result<Self> {
         let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json"))?)?;
         let num = |k: &str, d: f64| cfg.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
         for (k, want) in [("hidden_size", DIM), ("num_hidden_layers", LAYERS), ("vocab_size", VOCAB),
@@ -208,11 +379,6 @@ impl Model {
             num("yarn_factor", 1.0),
             num("yarn_original_max_position_embeddings", 2048.0),
         );
-        let path = dir.join("model.safetensors");
-        let path = path.as_path();
-        let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-        let mmap = unsafe { memmap2::Mmap::map(&file)? };
-        let w = Weights(SafeTensors::deserialize(&mmap)?, format);
         let mut blocks = Vec::with_capacity(LAYERS);
         for i in 0..LAYERS {
             let p = format!("blocks.{i}");
@@ -261,16 +427,20 @@ impl Model {
         let n_q = 2 * LAYERS + 1;
         let q = w.f32("attn_res_query", &[n_q, DIM])?;
         let qn = w.f32("attn_res_norm", &[n_q, DIM])?;
-        let embed = w.f32("embed.weight", &[VOCAB, DIM])?;
+        let (embed, lm_head) = w.embed_and_head()?;
         let bigram_keys = w.keys("memory.bigram_keys")?;
         let trigram_keys = w.keys("memory.trigram_keys")?;
         let n_bi = bigram_keys.len();
         let n_tri = trigram_keys.len();
+        let ng = match &w {
+            Weights::F32(_, spec) => spec.ngram,
+            Weights::Packed(_) => TableFormat::F16, // ignored: packed tables carry their format
+        };
         Ok(Model {
-            lm_head: Linear::new(embed.clone(), VOCAB, DIM, w.fmt_for("lm_head")),
+            lm_head,
             embed,
-            bigram: w.f32("memory.bigram.weight", &[n_bi + 1, NGRAM_DIM])?,
-            trigram: w.f32("memory.trigram.weight", &[n_tri + 1, NGRAM_DIM])?,
+            bigram: w.table("memory.bigram", n_bi + 1, NGRAM_DIM, ng)?,
+            trigram: w.table("memory.trigram", n_tri + 1, NGRAM_DIM, ng)?,
             bigram_keys,
             trigram_keys,
             bigram_proj: w.linear("memory.bigram_proj", DIM, NGRAM_DIM)?,
@@ -281,7 +451,26 @@ impl Model {
             rope_freqs,
             rope_scale,
             max_context: num("max_position_embeddings", 2048.0) as usize,
+            _map: map,
         })
+    }
+
+    /// Bytes of quantizable weights as stored in memory: linear layers (incl. lm_head) and
+    /// lookup tables. Excludes the small f32 tensors (~0.8 MB) and n-gram keys (0.8 MB).
+    pub fn weight_bytes(&self) -> usize {
+        // Embedding and lm_head are the same tensor; when both are f16 it is stored once.
+        let shared = matches!(self.embed.data, crate::quant::TableData::F16(_)) && self.lm_head.is_f16();
+        let mut b = self.lm_head.bytes() + if shared { 0 } else { self.embed.bytes() } + self.bigram.bytes() + self.trigram.bytes()
+            + self.bigram_proj.bytes() + self.trigram_proj.bytes();
+        for blk in &self.blocks {
+            b += blk.ffn_gate.bytes() + blk.ffn_up.bytes() + blk.ffn_down.bytes();
+            b += match &blk.mixer {
+                Mixer::Attention(a) => [&a.q_proj, &a.k_proj, &a.v_proj, &a.gate_proj, &a.o_proj].iter().map(|l| l.bytes()).sum::<usize>(),
+                Mixer::Gdn(g) => [&g.q_proj, &g.k_proj, &g.v_proj, &g.f_proj0, &g.f_proj1, &g.b_proj, &g.w_proj, &g.g_proj0, &g.g_proj1, &g.o_proj]
+                    .iter().map(|l| l.bytes()).sum::<usize>(),
+            };
+        }
+        b
     }
 
     /// Feed `new` tokens, returning logits (T, VOCAB) for every new position if `all_logits`,
@@ -317,7 +506,7 @@ impl Model {
         let mut sources = Sources::new(t_len);
         let mut x0 = vec![0.0f32; t_len * DIM];
         for (t, &tok) in new.iter().enumerate() {
-            x0[t * DIM..(t + 1) * DIM].copy_from_slice(&self.embed[tok as usize * DIM..(tok as usize + 1) * DIM]);
+            self.embed.row(tok as usize, &mut x0[t * DIM..(t + 1) * DIM]);
         }
         sources.add(x0);
         sources.add(self.ngram(&state.tokens, offset));
@@ -375,8 +564,8 @@ impl Model {
             }
             let rb = lookup(&self.bigram_keys, p1 * v + tok);
             let rt = lookup(&self.trigram_keys, (p2 * v + p1) * v + tok);
-            bi[t * NGRAM_DIM..(t + 1) * NGRAM_DIM].copy_from_slice(&self.bigram[rb * NGRAM_DIM..(rb + 1) * NGRAM_DIM]);
-            tri[t * NGRAM_DIM..(t + 1) * NGRAM_DIM].copy_from_slice(&self.trigram[rt * NGRAM_DIM..(rt + 1) * NGRAM_DIM]);
+            self.bigram.row(rb, &mut bi[t * NGRAM_DIM..(t + 1) * NGRAM_DIM]);
+            self.trigram.row(rt, &mut tri[t * NGRAM_DIM..(t + 1) * NGRAM_DIM]);
         }
         let mut out = self.bigram_proj.forward(&bi, t_len);
         let o2 = self.trigram_proj.forward(&tri, t_len);

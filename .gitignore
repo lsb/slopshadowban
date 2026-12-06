@@ -1,5 +1,5 @@
 /target
-/models/*/model.safetensors
+/models/*/*.safetensors
 /golden*/*.npy
 /golden*/*.bin
 /reference/.venv

@@ -2,7 +2,7 @@
 //! mean NLL (nats/token) of each, mean KL(f32 || format), and top-1 agreement.
 //! usage: quality MODEL_DIR TEXT_FILE FORMAT [chunk_tokens]
 use anyhow::Result;
-use slopshadowban::model::{Format, Model, State, VOCAB};
+use slopshadowban::model::{Format, Model, QuantSpec, State, VOCAB};
 use slopshadowban::sample::REAL_VOCAB;
 
 fn log_softmax(l: &[f32]) -> Vec<f64> {
@@ -15,13 +15,14 @@ fn log_softmax(l: &[f32]) -> Vec<f64> {
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let dir = std::path::PathBuf::from(&a[1]);
-    let format: Format = a[3].parse()?;
+    let format = &a[3];
     slopshadowban::pool::init(4);
     let chunk: usize = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1024);
     let tok = tokenizers::Tokenizer::from_file(dir.join("tokenizer.json")).map_err(anyhow::Error::msg)?;
     let ids = tok.encode(std::fs::read_to_string(&a[2])?, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
-    let reference = Model::load(&dir, if cfg!(target_os = "macos") { Format::Blas } else { Format::F32 })?;
-    let model = Model::load(&dir, format)?;
+    let reference = Model::load(&dir, QuantSpec::uniform(if cfg!(target_os = "macos") { Format::Blas } else { Format::F32 }))?;
+    let model = Model::open(&dir, format)?;
+    let wbytes = model.weight_bytes();
     let (mut nll_r, mut nll_q, mut kl, mut agree, mut n) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0usize);
     for c in ids.chunks(chunk) {
         if c.len() < 2 {
@@ -43,8 +44,8 @@ fn main() -> Result<()> {
     }
     let n_f = n as f64;
     println!(
-        "{format:?}: {n} tokens | NLL f32 {:.4} vs {:.4} (Δ {:+.4} nats, ppl {:.2} vs {:.2}) | KL {:.5} | top-1 agree {:.2}%",
-        nll_r / n_f, nll_q / n_f, (nll_q - nll_r) / n_f, (nll_r / n_f).exp(), (nll_q / n_f).exp(), kl / n_f,
+        "{format}: weights {:.2} MB | {n} tokens | NLL f32 {:.4} vs {:.4} (Δ {:+.4} nats, ppl {:.2} vs {:.2}) | KL {:.5} | top-1 agree {:.2}%",
+        wbytes as f64 / 1e6, nll_r / n_f, nll_q / n_f, (nll_q - nll_r) / n_f, (nll_r / n_f).exp(), (nll_q / n_f).exp(), kl / n_f,
         100.0 * agree as f64 / n_f
     );
     Ok(())

@@ -6,7 +6,9 @@
 //! covers the Raspberry Pi 5's Cortex-A76): half-precision formats are widened to f32 with integer
 //! shifts and one exact multiply by a power of two, then accumulated in f32 with FMA.
 
+use crate::buf::{Buf, bytes_of};
 use rayon::prelude::*;
+use safetensors::Dtype;
 use std::str::FromStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,21 +51,25 @@ impl FromStr for Format {
             "f8b32s8" => Format::F8S8(32),
             "i8" | "i8b32" => Format::I8(32),
             "i8b16" => Format::I8(16),
-            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row, f7, i8b16, i8b32)"),
+            "i8b64" => Format::I8(64),
+            "i8b128" => Format::I8(128),
+            "i8row" => Format::I8(0),
+            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row, f7, i8b16, i8b32, i8b64, i8b128, i8row)"),
         })
     }
 }
 
 enum Store {
-    F32(Vec<f32>),
-    F16(Vec<u16>),
+    F32(Buf<f32>),
+    F16(Buf<u16>),
     /// `scale` has inp/block entries per row and is pre-multiplied by 2^8: kernels decode
     /// E4M3 to (true value) * 2^-8 by placing its bits in a half (or f32 at 2^-120).
     F8 { q: Vec<u8>, scale: Vec<f32>, block: usize },
     /// See `Format::F7`. `row_scale` is pre-multiplied by 2^12 (kernels decode E3M3 as
     /// value * 2^-12 halves).
     F7 { packed: Vec<u8>, row_scale: Vec<f32> },
-    I8 { q: Vec<i8>, scale: Vec<f32>, block: usize },
+    /// `scale` is f16 bits, one per `block` weights (block = inp for per-row).
+    I8 { q: Buf<i8>, scale: Buf<u16>, block: usize },
 }
 
 pub struct Linear {
@@ -86,8 +92,8 @@ impl Linear {
     pub fn new(w: Vec<f32>, out: usize, inp: usize, format: Format) -> Self {
         assert_eq!(w.len(), out * inp);
         let store = match format {
-            Format::Blas | Format::F32 => Store::F32(w),
-            Format::F16 => Store::F16(w.par_iter().map(|&v| f32_to_f16(v)).collect()),
+            Format::Blas | Format::F32 => Store::F32(w.into()),
+            Format::F16 => Store::F16(w.par_iter().map(|&v| f32_to_f16(v)).collect::<Vec<_>>().into()),
             Format::F8(block) | Format::F8S8(block) => {
                 let s8 = matches!(format, Format::F8S8(_));
                 let block = if block == 0 { inp } else { block };
@@ -127,11 +133,14 @@ impl Linear {
                 Store::F8 { q, scale: scale.iter().map(|s| s * 256.0).collect(), block }
             }
             Format::I8(block) => {
+                // 0 = one scale per row; a block wider than the row also means per row.
+                let block = if block == 0 || block > inp { inp } else { block };
                 assert_eq!(inp % block, 0, "block {block} must divide {inp}");
+                assert!(block == 16 || block % 32 == 0, "int8 block must be 16 or a multiple of 32");
                 let mut q = vec![0i8; w.len()];
-                let mut scale = vec![0.0f32; w.len() / block];
-                quantize_i8(&w, block, &mut q, &mut scale);
-                Store::I8 { q, scale, block }
+                let mut scale = vec![0u16; w.len() / block];
+                quantize_i8_f16(&w, block, &mut q, &mut scale);
+                Store::I8 { q: q.into(), scale: scale.into(), block }
             }
             Format::F7 => {
                 assert_eq!(inp % 16, 0, "F7 needs rows that are a multiple of 16");
@@ -145,13 +154,59 @@ impl Linear {
         Linear { w: store, blas: format == Format::Blas, b: None, out, inp }
     }
 
+    /// f16 weights from existing storage (e.g. a memory-mapped file).
+    pub fn from_f16(w: Buf<u16>, out: usize, inp: usize) -> Self {
+        assert_eq!(w.len(), out * inp);
+        Linear { w: Store::F16(w), blas: false, b: None, out, inp }
+    }
+
+    /// int8 weights + f16 block scales from existing storage; block size = inp / scales per row.
+    pub fn from_i8(q: Buf<i8>, scale: Buf<u16>, out: usize, inp: usize) -> Self {
+        assert_eq!(q.len(), out * inp);
+        assert_eq!(scale.len() % out, 0);
+        let block = inp / (scale.len() / out);
+        assert_eq!(block * (scale.len() / out), inp);
+        Linear { w: Store::I8 { q, scale, block }, blas: false, b: None, out, inp }
+    }
+
+    /// Tensors to serialize this layer under `name` (formats with at most f16 precision only).
+    pub fn export(&self, name: &str) -> anyhow::Result<Vec<(String, Dtype, Vec<usize>, Vec<u8>)>> {
+        let mut t = match &self.w {
+            Store::F16(w) => vec![(format!("{name}.weight"), Dtype::F16, vec![self.out, self.inp], bytes_of(w))],
+            Store::I8 { q, scale, block } => vec![
+                (format!("{name}.q"), Dtype::I8, vec![self.out, self.inp], bytes_of(q)),
+                (format!("{name}.s"), Dtype::F16, vec![self.out, self.inp / block], bytes_of(scale)),
+            ],
+            _ => anyhow::bail!("{name}: only f16 and int8 layers can be serialized"),
+        };
+        if let Some(b) = &self.b {
+            let h: Vec<u16> = b.iter().map(|&v| f32_to_f16(v)).collect();
+            t.push((format!("{name}.bias"), Dtype::F16, vec![b.len()], bytes_of(&h)));
+        }
+        Ok(t)
+    }
+
+    /// Whether the weights are borrowed from a memory map.
+    pub fn is_mapped(&self) -> bool {
+        match &self.w {
+            Store::F32(w) => w.is_mapped(),
+            Store::F16(w) => w.is_mapped(),
+            Store::I8 { q, scale, .. } => q.is_mapped() && scale.is_mapped(),
+            _ => false,
+        }
+    }
+
+    pub fn is_f16(&self) -> bool {
+        matches!(self.w, Store::F16(_))
+    }
+
     pub fn bytes(&self) -> usize {
         match &self.w {
             Store::F32(w) => w.len() * 4,
             Store::F16(w) => w.len() * 2,
             Store::F8 { q, scale, .. } => q.len() + scale.len() * 4,
             Store::F7 { packed, row_scale } => packed.len() + row_scale.len() * 4,
-            Store::I8 { q, scale, .. } => q.len() + scale.len() * 4,
+            Store::I8 { q, scale, .. } => q.len() + scale.len() * 2,
         }
     }
 
@@ -244,20 +299,26 @@ impl Linear {
 
     /// int8 path: quantize the activations once, then every weight row is dotted with them
     /// on packed int8 (no weight unpacking).
-    fn forward_i8(&self, q: &[i8], scale: &[f32], block: usize, x: &[f32], t: usize) -> Vec<f32> {
+    fn forward_i8(&self, q: &[i8], scale: &[u16], block: usize, x: &[f32], t: usize) -> Vec<f32> {
         let (inp, out) = (self.inp, self.out);
         let nb = inp / block;
+        // Activations are quantized in blocks of 32 (16 for 16-blocks), independent of how
+        // coarse the weight scales are.
+        let xblock = if block == 16 { 16 } else { 32 };
+        let nxb = inp / xblock;
         let mut xq = vec![0i8; x.len()];
-        let mut xs = vec![0.0f32; x.len() / block];
-        quantize_i8(x, block, &mut xq, &mut xs);
+        let mut xs = vec![0.0f32; x.len() / xblock];
+        quantize_i8(x, xblock, &mut xq, &mut xs);
         let mut y = vec![0.0f32; t * out];
         let yp = SendPtr(y.as_mut_ptr());
         crate::pool::par_for(out.div_ceil(ROWS), &|ci| {
             let yp = yp;
+            let mut wsr = vec![0.0f32; nb];
             for row in ci * ROWS..((ci + 1) * ROWS).min(out) {
-                let (wr, wsr) = (&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb]);
+                let wr = &q[row * inp..(row + 1) * inp];
+                wsr.iter_mut().zip(&scale[row * nb..(row + 1) * nb]).for_each(|(o, &h)| *o = f16_to_f32(h));
                 for ti in 0..t {
-                    let v = dot_i8(wr, wsr, &xq[ti * inp..(ti + 1) * inp], &xs[ti * nb..(ti + 1) * nb], block);
+                    let v = dot_i8(wr, &wsr, &xq[ti * inp..(ti + 1) * inp], &xs[ti * nxb..(ti + 1) * nxb], block, xblock);
                     // SAFETY: each task writes a disjoint set of output columns
                     unsafe { *yp.0.add(ti * out + row) = v };
                 }
@@ -459,17 +520,50 @@ static HAS_DOTPROD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     false
 });
 
-/// sum over blocks of ws[b] * xs[b] * (int dot of block b).
-#[inline]
-fn dot_i8(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], block: usize) -> f32 {
-    #[cfg(target_arch = "aarch64")]
-    if *HAS_DOTPROD && (block == 16 || block == 32) && w.len() == x.len() {
-        return unsafe { neon::dot_i8(w.as_ptr(), ws.as_ptr(), x.as_ptr(), xs.as_ptr(), w.len() / block, block) };
+/// Like `quantize_i8`, but the scale is rounded to f16 first and values quantized against the
+/// rounded scale (so stored scale and values agree exactly).
+pub fn quantize_i8_f16(x: &[f32], block: usize, q: &mut [i8], scale: &mut [u16]) {
+    for ((xb, qb), s) in x.chunks(block).zip(q.chunks_mut(block)).zip(scale.iter_mut()) {
+        let m = xb.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        *s = f32_to_f16(m / 127.0);
+        let sf = f16_to_f32(*s);
+        let inv = if sf > 0.0 { 1.0 / sf } else { 0.0 };
+        for (qv, &v) in qb.iter_mut().zip(xb) {
+            *qv = (v * inv).round().clamp(-127.0, 127.0) as i8;
+        }
     }
+}
+
+/// sum over weight blocks b of ws[b] * sum over the activation blocks j inside b of
+/// xs[j] * (int dot of block j). `wblock` is a multiple of `xblock`.
+#[inline]
+fn dot_i8(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], wblock: usize, xblock: usize) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    if *HAS_DOTPROD && w.len() == x.len() {
+        if wblock == xblock && (wblock == 16 || wblock == 32) {
+            return unsafe { neon::dot_i8(w.as_ptr(), ws.as_ptr(), x.as_ptr(), xs.as_ptr(), w.len() / wblock, wblock) };
+        }
+        if xblock == 32 && wblock % 32 == 0 {
+            return unsafe {
+                neon::dot_i8_nested(w.as_ptr(), ws.as_ptr(), x.as_ptr(), xs.as_ptr(), w.len() / wblock, wblock / 32)
+            };
+        }
+    }
+    dot_i8_generic(w, ws, x, xs, wblock, xblock)
+}
+
+fn dot_i8_generic(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], wblock: usize, xblock: usize) -> f32 {
+    let per = wblock / xblock;
     let mut s = 0.0f32;
-    for (((wb, xb), &a), &b) in w.chunks(block).zip(x.chunks(block)).zip(ws).zip(xs) {
-        let d: i32 = wb.iter().zip(xb).map(|(&p, &q)| p as i32 * q as i32).sum();
-        s += d as f32 * a * b;
+    for (bi, &a) in ws.iter().enumerate() {
+        let mut inner = 0.0f32;
+        for j in 0..per {
+            let xbi = bi * per + j;
+            let r = xbi * xblock..(xbi + 1) * xblock;
+            let d: i32 = w[r.clone()].iter().zip(&x[r]).map(|(&p, &q)| p as i32 * q as i32).sum();
+            inner += d as f32 * xs[xbi];
+        }
+        s += a * inner;
     }
     s
 }
@@ -773,6 +867,44 @@ mod neon {
         r
     }
 
+    /// Weight blocks of 32*`per` int8 with one scale, activation blocks of 32 with their own
+    /// scales: for each weight block, inner = sum_j xs[j] * sdot(block j); acc += ws * inner.
+    #[target_feature(enable = "dotprod")]
+    pub unsafe fn dot_i8_nested(w: *const i8, ws: *const f32, x: *const i8, xs: *const f32, n_wblocks: usize, per: usize) -> f32 {
+        let r: f32;
+        unsafe {
+            asm!(
+                "movi v20.16b, #0",
+                "2:",
+                "movi v22.16b, #0",
+                "mov {j}, {per}",
+                "3:",
+                "ldp q0, q1, [{w}], #32",
+                "ldp q2, q3, [{x}], #32",
+                "movi v4.16b, #0",
+                "sdot v4.4s, v0.16b, v2.16b",
+                "sdot v4.4s, v1.16b, v3.16b",
+                "ld1r {{v6.4s}}, [{xs}], #4",
+                "scvtf v4.4s, v4.4s",
+                "fmla v22.4s, v4.4s, v6.4s",
+                "subs {j}, {j}, #1",
+                "b.ne 3b",
+                "ld1r {{v5.4s}}, [{ws}], #4",
+                "fmla v20.4s, v22.4s, v5.4s",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                "faddp v20.4s, v20.4s, v20.4s",
+                "faddp {r:s}, v20.2s",
+                w = inout(reg) w => _, x = inout(reg) x => _, ws = inout(reg) ws => _, xs = inout(reg) xs => _,
+                n = inout(reg) n_wblocks => _, per = in(reg) per, j = out(reg) _, r = lateout(vreg) r,
+                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                out("v20") _, out("v22") _,
+                options(nostack, readonly),
+            );
+        }
+        r
+    }
+
     static F7_BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
 
     /// FP7 E3M3 + UE4M4 block-of-8 scales, 16 bytes (two blocks) per iteration.
@@ -876,12 +1008,22 @@ mod tests {
         let inp = 512;
         let w: Vec<f32> = (0..inp).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.05).collect();
         let x: Vec<f32> = (0..inp).map(|i| (i * 104729 % 997) as f32 / 498.0 - 1.0).collect();
+        for (wblock, xblock) in [(64, 32), (128, 32), (512, 32)] {
+            let (mut wq, mut wsh) = (vec![0i8; inp], vec![0u16; inp / wblock]);
+            let (mut xq, mut xsc) = (vec![0i8; inp], vec![0.0f32; inp / xblock]);
+            quantize_i8_f16(&w, wblock, &mut wq, &mut wsh);
+            quantize_i8(&x, xblock, &mut xq, &mut xsc);
+            let wsc: Vec<f32> = wsh.iter().map(|&h| f16_to_f32(h)).collect();
+            let fast = dot_i8(&wq, &wsc, &xq, &xsc, wblock, xblock);
+            let slow = dot_i8_generic(&wq, &wsc, &xq, &xsc, wblock, xblock);
+            assert!((fast - slow).abs() < 1e-4 * slow.abs().max(1.0), "{wblock}: {fast} vs {slow}");
+        }
         for block in [16, 32] {
             let (mut wq, mut wsc) = (vec![0i8; inp], vec![0.0f32; inp / block]);
             let (mut xq, mut xsc) = (vec![0i8; inp], vec![0.0f32; inp / block]);
             quantize_i8(&w, block, &mut wq, &mut wsc);
             quantize_i8(&x, block, &mut xq, &mut xsc);
-            let fast = dot_i8(&wq, &wsc, &xq, &xsc, block);
+            let fast = dot_i8(&wq, &wsc, &xq, &xsc, block, block);
             let mut slow = 0.0f32;
             for b in 0..inp / block {
                 let d: i32 = (b * block..(b + 1) * block).map(|i| wq[i] as i32 * xq[i] as i32).sum();
