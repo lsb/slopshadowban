@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 15)
+## Current state (updated 2026-12-06, after step 16)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -38,7 +38,8 @@ path that both the server and the static site serve.
 
 **Browser build** (step 14): the same site as a static site, no server. `site::Site` (request
 dispatch) is shared by the server and the browser; `web/` (crate `slopweb`, wasm-bindgen)
-runs it in a Web Worker with wasm SIMD128 kernels (~7 ms/token, one thread, M5 Max in Node;
+runs it in a Web Worker with wasm SIMD128 kernels (decode ~4–5 ms/token, prompt ~3–4 ms/token,
+one thread, M5 Max in Node;
 1.17 MB wasm, 352 KB brotli; tokenizer: our `src/tok.rs`, checked against `tokenizers`);
 `web/static/` is the shell (pages streamed into an iframe, links intercepted, JSON shown with
 blue links, charts as blob URLs); `web/build.sh` → `web/pkg`, `node web/site.mjs [--base /]` →
@@ -1148,3 +1149,60 @@ Open: the stock CSS ends with `sourceMappingURL=bootstrap.min.css.map`, so with 
 the server would send that path to the model; the server doesn't compress (first visit:
 232 KB of CSS); `serve.mjs` sends no cache headers (Safari refetched the CSS per page; real
 hosts and the server cache it).
+
+## 2026-12-06 — Step 16: Why prompts were slow in the browser, and faster prefill
+
+**Question (user):** "Why is prompt speed so slow when on the server it isn't". (A subagent;
+cherry-picked from its branch and re-checked here.)
+
+**Answer, measured** (ms per prompt token, M5 Max, int8, medians of 5–9 runs on a shared
+machine, before any change):
+
+| build | 8 tok | 32 tok | 128 tok | decode |
+|---|---|---|---|---|
+| native, 4 threads, sdot (the server) | 1.06 | 1.21 | 1.66 | 2.9 |
+| native, 1 thread, sdot | 5.41 | 4.95 | 4.57 | 4.95 |
+| native, 1 thread, `KLM_NO_SDOT` | 10.98 | 10.01 | 9.10 | 9.74 |
+| wasm, Node, 1 thread | 4.69 | 4.97 | 5.70 | ~6–7 |
+| wasm, Safari, 1 thread | 6.50 | 6.56 | 7.23 | 8.0 |
+
+The server's lead is its 4 threads (3–4×); one wasm thread was already as fast as one native
+thread with sdot. Neither build reused a weight load across prompt tokens (prefill per token
+≈ decode per token). Safari's absolute times swung ~3× between runs (6.5 vs 18–22 ms/tok for
+the same build; the 18 ms of step 14f was one of the slow runs: hypothesis, load or tab
+scheduling, not tested), so builds were compared within one page.
+
+Profile of wasm prefill (128 tokens, self time): int8 dot in `forward_i8` 64.7%, **libm
+`expf` 18.1%** (`f32::exp` is a software call on wasm), GDN recurrence 6.4%.
+
+**Changes** (`src/linear.rs`, `src/model.rs`):
+1. wasm `dot_i8_nested` takes up to 4 tokens per pass: each 32-byte weight block loaded once
+   for all of them; i16x8 extmul + pairwise adds (V8 arm64: smull2/smlal/saddlp/sadalp);
+   same i32 lanes and float order, so exact. Accumulators as named locals (an array stayed in
+   linear memory: −6%). Decode uses it with one token. Loop order swap: ×0.99 (instruction-
+   bound, not memory-bound).
+2. `linear::exp_in_place`: on wasm a 4-lane copy of the build's scalar `expf` (libm's port of
+   musl `e_expf.c`), out-of-range lanes fall back to scalar; equal to `f32::exp` bit for bit
+   on all 2³² inputs (exhaustive checker); 1.2 ns vs 4–6.5 ns per call. Native: the same scalar
+   loop as before.
+3. `model.rs`: sigmoid, silu, softplus, GDN decay and softmax pass their exps through
+   `exp_in_place` as slices; the GDN decay `e^g` is computed before the sequential recurrence.
+   Same operations in the same order.
+
+**Results** (same-process / same-page A/B, new/old): Safari ×0.44–0.56 per prompt token
+(3 runs, one in swapped order), decode ×0.57–0.63; Node ×0.67–0.68 prefill, decode
+×0.87 (×1.156 swapped). Kernel alone ×0.83 in Node, exp batching a further ×0.80. A
+120-token article prompt: ~0.5 s in Node, 0.35–0.5 s in Safari on a quiet machine (was ~2 s).
+Re-checked here (`check.mjs`, Node, load ~4): 39-token prompt 632–692 ms → 119–157 ms; 77
+tokens 1,444–1,525 → 242–258 ms; decode 4.2–5.1 ms/tok.
+
+**Correctness:** wasm logits bit-identical to before (max |Δ| 0 in every A/B); native int8
+logits byte-identical to this morning's dumps (re-checked here, `cmp`); `check` f32 ALL OK;
+`check.mjs` int8 (KL unchanged from 14d) and `--f32` ALL OK; `apitest.mjs` ALL OK; 30 native
+tests; slopbench outputs byte-identical to step 15's.
+
+**Open:** the wasm matmul is near its limit with standard SIMD128 (~12 instructions per token
+per 32 weights); more speed in the browser means threads (SharedArrayBuffer → COOP/COEP
+headers from the host). Native prefill has the same per-token weight reload: a multi-token
+NEON sdot kernel would speed up the server's prompts too. `sample.rs` still uses scalar exp
+over the 4160-entry vocabulary per sampled token.
