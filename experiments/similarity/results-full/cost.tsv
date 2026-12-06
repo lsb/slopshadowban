@@ -1,0 +1,9 @@
+# Per-title cost (M5 Max; other agents' jobs ran at the same time, load average 3-6, so ranges are wide).
+# native: simbench states (4 threads), and topicbench check (the gate, topic_ok) on the same 180 titles.
+# wasm: web/simstates.mjs (Node, one thread).
+what	native ms/title	wasm ms/title
+gate alone (topic_ok, topicbench check)	47.8-50.8	(78-85 in RESEARCH_LOG steps 19/23)
+judge pass + hidden-state taps (simbench --wrap judge)	34.1-47.1	74.2-130.1
+plain "Topic: {title}" pass from an empty state	24.6-37.4	57.8-114.5
+PromptEOL pass from an empty state	35.3-54.9	86.6-159.7
+all-MiniLM-L6-v2, PyTorch CPU, batched 64 (reference only)	0.8-1.7	-

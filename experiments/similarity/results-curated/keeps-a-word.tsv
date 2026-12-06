@@ -1,0 +1,12 @@
+method	bad titles whose target shares a 4+ letter word (of 140)
+char 3-gram tfidf	57
+char 2-4-gram tfidf	59
+word tfidf	62
+char 3-gram jaccard	46
+KLM judge L16 mean pca128	25
+KLM plain L16 mean pca128	30
+KLM eol L24 last pca128	23
+judge logits mean pca128	26
+MiniLM-L6 (reference)	22
+hybrid: char 3-gram + 0.5 KLM judge	57
+(char 3-gram tfidf: bad titles with no trigram in common with any pool title: 0)

@@ -1,0 +1,11 @@
+method	top1/40	top5	top1 low	top1 shared	native vs wasm: argmax differs
+char 3-gram tfidf	16	18	2	14	identical (no model)
+char 2-4-gram tfidf	16	18	1	15	identical (no model)
+word tfidf	13	16	0	13	identical (no model)
+char 3-gram jaccard	13	17	0	13	identical (no model)
+KLM judge L16 mean pca128	22	27	7	15	4/140 bad, 1/40 sanity; margins of differing: [0.0002, 0.0003, 0.0003, 0.0018, 0.006]; median margin all 0.0356; max |Δsim| median 0.0035
+KLM plain L16 mean pca128	21	28	6	15	1/140 bad, 0/40 sanity; margins of differing: [0.0009]; median margin all 0.0357; max |Δsim| median 0.0022
+KLM eol L24 last pca128	22	29	7	15	3/140 bad, 2/40 sanity; margins of differing: [0.0009, 0.0014, 0.0027, 0.0038, 0.0047, 0.006]; median margin all 0.0343; max |Δsim| median 0.0121
+judge logits both pca128	18	23	4	14	32/140 bad, 4/40 sanity; margins of differing: [0.0002, 0.0004, 0.0008, 0.0016, 0.0016, 0.0017, 0.0018, 0.0019]; median margin all 0.0331; max |Δsim| median 0.0398
+MiniLM-L6 (reference)	32	36	15	17	n/a: reference, not run in our builds
+hybrid: char 3-gram + 0.5 KLM judge	18	20	2	16	0/140 bad, 0/40 sanity; margins of differing: []; median margin all 1.2220; max |Δsim| median 0.0201

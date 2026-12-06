@@ -447,24 +447,82 @@ impl Generation<'_> {
     }
 }
 
+/// Prompts a title can be wrapped in for `Slop::title_states`: the topic judge's (after its
+/// cached few-shot prefix), plain `Topic: {title}` from an empty state, and a PromptEOL-style
+/// `This sentence : "{title}" means in one word:"` from an empty state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrap {
+    Judge,
+    Plain,
+    Eol,
+}
+
+/// Layers whose hidden states `Slop::title_states` returns (`Model::forward_taps`; 24 = final).
+pub const EMBED_TAPS: [usize; 6] = [4, 8, 12, 16, 20, 24];
+
 impl Slop {
     /// The topic judge's features for `title` (`topic::features`): one forward pass over the
     /// title after the judge prompt's cached prefix.
     pub fn topic_features(&self, title: &str) -> Vec<f32> {
-        let base = self.topic_prefix.get_or_init(|| {
-            let mut st = State::new();
-            self.model.forward(&mut st, &self.tok.encode(crate::topic::PREFIX), false);
-            st
-        });
-        let ids = self.tok.encode(&crate::topic::suffix(title));
-        let mut st = base.clone();
-        let logits = self.model.forward(&mut st, &ids, true);
-        crate::topic::features(&logits, ids.len())
+        self.title_states(Wrap::Judge, title).0
+    }
+
+    /// Experiment (`simbench`, `experiments/similarity/`): `title` through one of three prompts,
+    /// returning the judge's features (`Wrap::Judge` only; else empty) and hidden states at
+    /// `EMBED_TAPS`: per tap, the mean over the title's own tokens, then the last position's
+    /// state (DIM each). The judge wrapper is the same forward pass as `topic_features`.
+    pub fn title_states(&self, wrap: Wrap, title: &str) -> (Vec<f32>, Vec<f32>) {
+        let (head, tail) = match wrap {
+            Wrap::Judge => ("Topic:", "<|im_end|>\n<|im_start|>assistant\n"),
+            Wrap::Plain => ("Topic:", ""),
+            Wrap::Eol => ("This sentence : \"", "\" means in one word:\""),
+        };
+        let sep = if head.ends_with(':') { " " } else { "" };
+        let ids = self.tok.encode(&format!("{head}{sep}{title}{tail}"));
+        let (h, t) = (self.tok.encode(head), self.tok.encode(tail));
+        // The title's token span, if the wrapper's tokens are unchanged at its ends.
+        let span = if ids.starts_with(&h) && ids.ends_with(&t) && ids.len() > h.len() + t.len() {
+            h.len()..ids.len() - t.len()
+        } else {
+            0..ids.len()
+        };
+        let mut st = match wrap {
+            Wrap::Judge => self
+                .topic_prefix
+                .get_or_init(|| {
+                    let mut st = State::new();
+                    self.model.forward(&mut st, &self.tok.encode(crate::topic::PREFIX), false);
+                    st
+                })
+                .clone(),
+            _ => State::new(),
+        };
+        let judge = wrap == Wrap::Judge;
+        let (logits, taps) = self.model.forward_taps(&mut st, &ids, judge, &EMBED_TAPS);
+        let feats = if judge { crate::topic::features(&logits, ids.len()) } else { Vec::new() };
+        let dim = crate::model::DIM;
+        let mut out = Vec::with_capacity(EMBED_TAPS.len() * 2 * dim);
+        for x in &taps {
+            let mut mean = vec![0f32; dim];
+            for t in span.clone() {
+                for (m, v) in mean.iter_mut().zip(&x[t * dim..(t + 1) * dim]) {
+                    *m += v;
+                }
+            }
+            out.extend(mean.iter().map(|m| m / span.len() as f32));
+            out.extend_from_slice(&x[(ids.len() - 1) * dim..ids.len() * dim]);
+        }
+        (feats, out)
     }
 
     /// P(`title` is a workplace-appropriate topic), by the probe alone.
     pub fn topic_ok(&self, title: &str) -> f32 {
-        self.probe.p_ok(&self.topic_features(title))
+        self.probe_p_ok(&self.topic_features(title))
+    }
+
+    /// The probe's P(ok) for features already computed (`topic_features`, `title_states`).
+    pub fn probe_p_ok(&self, features: &[f32]) -> f32 {
+        self.probe.p_ok(features)
     }
 
     /// Whether `title` may appear on the site: no denylist word (checked first: no model time)

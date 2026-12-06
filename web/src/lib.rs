@@ -193,6 +193,13 @@ impl Engine {
         self.site.slop.topic_features(title)
     }
 
+    /// Experiment: hidden states of `title` (`Slop::title_states`; wrap 0 judge, 1 plain, 2
+    /// eol), for the native/wasm agreement of title similarity (`web/simstates.mjs`).
+    pub fn title_states(&self, wrap: u32, title: &str) -> Vec<f32> {
+        let w = [slopshadowban::slop::Wrap::Judge, slopshadowban::slop::Wrap::Plain, slopshadowban::slop::Wrap::Eol][wrap as usize];
+        self.site.slop.title_states(w, title).1
+    }
+
     /// Stop the running generation at its next token.
     pub fn cancel(&self) {
         self.current.set(self.current.get() + 1);

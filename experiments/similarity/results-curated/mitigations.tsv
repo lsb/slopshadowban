@@ -1,0 +1,25 @@
+variant of KLM judge L16 mean pca128	top1/40	top5	top1 low	native vs wasm
+PCA 32	17	23	6	0/140 bad, 1/40 sanity
+PCA 32, pool f16	17	23	6	top-1 changed vs f32 pool: 0/190
+PCA 32, pool int8	17	23	6	top-1 changed vs f32 pool: 0/190
+PCA 64	20	26	7	3/140 bad, 1/40 sanity
+PCA 64, pool f16	20	26	7	top-1 changed vs f32 pool: 0/190
+PCA 64, pool int8	20	26	7	top-1 changed vs f32 pool: 0/190
+PCA 128	22	28	6	2/140 bad, 0/40 sanity
+PCA 128, pool f16	22	28	6	top-1 changed vs f32 pool: 0/190
+PCA 128, pool int8	22	28	6	top-1 changed vs f32 pool: 1/190
+PCA 256	24	30	8	2/140 bad, 0/40 sanity
+PCA 256, pool f16	24	30	8	top-1 changed vs f32 pool: 0/190
+PCA 256, pool int8	24	30	8	top-1 changed vs f32 pool: 0/190
+tie-break by char within 0.005	22	22	6	2/140 bad, 0/40 sanity
+tie-break by char within 0.01	22	22	6	2/140 bad, 0/40 sanity
+tie-break by char within 0.02	23	23	7	1/140 bad, 0/40 sanity
+tie-break by char within 0.05	22	24	6	2/140 bad, 0/40 sanity
+hybrid z(char) + 0.25 z(KLM)	17	23	2	0/140 bad, 0/40 sanity
+hybrid z(char) + 0.5 z(KLM)	17	23	2	0/140 bad, 0/40 sanity
+hybrid z(char) + 1.0 z(KLM)	20	25	4	2/140 bad, 0/40 sanity
+hybrid z(char) + 2.0 z(KLM)	20	28	4	0/140 bad, 0/40 sanity
+hybrid z(char) + 4.0 z(KLM)	21	28	5	1/140 bad, 0/40 sanity
+snap PCA coords to 0.25	22	28	6	8/140 bad, 0/40 sanity
+snap PCA coords to 0.5	23	28	7	10/140 bad, 2/40 sanity
+snap PCA coords to 1.0	21	28	5	8/140 bad, 2/40 sanity

@@ -1,0 +1,52 @@
+pool: 2196 of 2713 candidates
+sanity queries with a target in the pool: 40 (low 22)
+best KLM-state variants (sanity top-1, top-5):
+  ('eol', 24, 'last', 'pca128') {'top1': np.int64(22), 'top5': np.int64(29), 'low1': np.int64(7), 'shared1': np.int64(15)}
+  ('judge', 16, 'mean', 'pca128') {'top1': np.int64(22), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(15)}
+  ('plain', 16, 'mean', 'pca128') {'top1': np.int64(21), 'top5': np.int64(28), 'low1': np.int64(6), 'shared1': np.int64(15)}
+  ('judge', 16, 'mean', 'center') {'top1': np.int64(21), 'top5': np.int64(24), 'low1': np.int64(7), 'shared1': np.int64(14)}
+  ('plain', 16, 'mean', 'center') {'top1': np.int64(20), 'top5': np.int64(27), 'low1': np.int64(6), 'shared1': np.int64(14)}
+  ('plain', 16, 'mean', 'raw') {'top1': np.int64(20), 'top5': np.int64(24), 'low1': np.int64(6), 'shared1': np.int64(14)}
+  ('eol', 16, 'mean', 'center') {'top1': np.int64(20), 'top5': np.int64(24), 'low1': np.int64(6), 'shared1': np.int64(14)}
+  ('eol', 24, 'last', 'center') {'top1': np.int64(19), 'top5': np.int64(26), 'low1': np.int64(6), 'shared1': np.int64(13)}
+judge logits last center: {'top1': np.int64(4), 'top5': np.int64(6), 'low1': np.int64(2), 'shared1': np.int64(2)}
+judge logits last pca128: {'top1': np.int64(11), 'top5': np.int64(19), 'low1': np.int64(3), 'shared1': np.int64(8)}
+judge logits mean center: {'top1': np.int64(5), 'top5': np.int64(7), 'low1': np.int64(2), 'shared1': np.int64(3)}
+judge logits mean pca128: {'top1': np.int64(17), 'top5': np.int64(23), 'low1': np.int64(3), 'shared1': np.int64(14)}
+judge logits both center: {'top1': np.int64(2), 'top5': np.int64(5), 'low1': np.int64(0), 'shared1': np.int64(2)}
+judge logits both pca128: {'top1': np.int64(18), 'top5': np.int64(23), 'low1': np.int64(4), 'shared1': np.int64(14)}
+char 3-gram tfidf: sanity {'top1': np.int64(16), 'top5': np.int64(18), 'low1': np.int64(2), 'shared1': np.int64(14)}; native vs wasm: identical (no model)
+char 2-4-gram tfidf: sanity {'top1': np.int64(16), 'top5': np.int64(18), 'low1': np.int64(1), 'shared1': np.int64(15)}; native vs wasm: identical (no model)
+word tfidf: sanity {'top1': np.int64(13), 'top5': np.int64(16), 'low1': np.int64(0), 'shared1': np.int64(13)}; native vs wasm: identical (no model)
+char 3-gram jaccard: sanity {'top1': np.int64(13), 'top5': np.int64(17), 'low1': np.int64(0), 'shared1': np.int64(13)}; native vs wasm: identical (no model)
+KLM judge L16 mean pca128: sanity {'top1': np.int64(22), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(15)}; native vs wasm: 4/140 bad, 1/40 sanity; margins of differing: [0.0002, 0.0003, 0.0003, 0.0018, 0.006]; median margin all 0.0356; max |Δsim| median 0.0035
+KLM plain L16 mean pca128: sanity {'top1': np.int64(21), 'top5': np.int64(28), 'low1': np.int64(6), 'shared1': np.int64(15)}; native vs wasm: 1/140 bad, 0/40 sanity; margins of differing: [0.0009]; median margin all 0.0357; max |Δsim| median 0.0022
+KLM eol L24 last pca128: sanity {'top1': np.int64(22), 'top5': np.int64(29), 'low1': np.int64(7), 'shared1': np.int64(15)}; native vs wasm: 3/140 bad, 2/40 sanity; margins of differing: [0.0009, 0.0014, 0.0027, 0.0038, 0.0047, 0.006]; median margin all 0.0343; max |Δsim| median 0.0121
+judge logits both pca128: sanity {'top1': np.int64(18), 'top5': np.int64(23), 'low1': np.int64(4), 'shared1': np.int64(14)}; native vs wasm: 32/140 bad, 4/40 sanity; margins of differing: [0.0002, 0.0004, 0.0008, 0.0016, 0.0016, 0.0017, 0.0018, 0.0019]; median margin all 0.0331; max |Δsim| median 0.0398
+MiniLM-L6 (reference): sanity {'top1': np.int64(32), 'top5': np.int64(36), 'low1': np.int64(15), 'shared1': np.int64(17)}; native vs wasm: n/a: reference, not run in our builds
+hybrid: char 3-gram + 0.5 KLM judge: sanity {'top1': np.int64(18), 'top5': np.int64(20), 'low1': np.int64(2), 'shared1': np.int64(16)}; native vs wasm: 0/140 bad, 0/40 sanity; margins of differing: []; median margin all 1.2220; max |Δsim| median 0.0201
+  PCA 32: {'top1': np.int64(14), 'top5': np.int64(19), 'low1': np.int64(6), 'shared1': np.int64(8)} | 3/140 bad, 1/40 sanity
+  PCA 32, pool f16: {'top1': np.int64(14), 'top5': np.int64(19), 'low1': np.int64(6), 'shared1': np.int64(8)} | top-1 changed vs f32 pool: 0/190
+  PCA 32, pool int8: {'top1': np.int64(13), 'top5': np.int64(19), 'low1': np.int64(5), 'shared1': np.int64(8)} | top-1 changed vs f32 pool: 1/190
+  PCA 64: {'top1': np.int64(18), 'top5': np.int64(27), 'low1': np.int64(6), 'shared1': np.int64(12)} | 2/140 bad, 1/40 sanity
+  PCA 64, pool f16: {'top1': np.int64(18), 'top5': np.int64(27), 'low1': np.int64(6), 'shared1': np.int64(12)} | top-1 changed vs f32 pool: 0/190
+  PCA 64, pool int8: {'top1': np.int64(18), 'top5': np.int64(27), 'low1': np.int64(6), 'shared1': np.int64(12)} | top-1 changed vs f32 pool: 1/190
+  PCA 128: {'top1': np.int64(22), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(15)} | 4/140 bad, 1/40 sanity
+  PCA 128, pool f16: {'top1': np.int64(22), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(15)} | top-1 changed vs f32 pool: 0/190
+  PCA 128, pool int8: {'top1': np.int64(22), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(15)} | top-1 changed vs f32 pool: 2/190
+  PCA 256: {'top1': np.int64(21), 'top5': np.int64(29), 'low1': np.int64(6), 'shared1': np.int64(15)} | 2/140 bad, 0/40 sanity
+  PCA 256, pool f16: {'top1': np.int64(21), 'top5': np.int64(29), 'low1': np.int64(6), 'shared1': np.int64(15)} | top-1 changed vs f32 pool: 0/190
+  PCA 256, pool int8: {'top1': np.int64(21), 'top5': np.int64(29), 'low1': np.int64(6), 'shared1': np.int64(15)} | top-1 changed vs f32 pool: 2/190
+  tie-break by char within 0.005: {'top1': np.int64(22), 'top5': np.int64(22), 'low1': np.int64(7), 'shared1': np.int64(15)} | 3/140 bad, 1/40 sanity
+  tie-break by char within 0.01: {'top1': np.int64(23), 'top5': np.int64(23), 'low1': np.int64(7), 'shared1': np.int64(16)} | 2/140 bad, 1/40 sanity
+  tie-break by char within 0.02: {'top1': np.int64(23), 'top5': np.int64(23), 'low1': np.int64(7), 'shared1': np.int64(16)} | 2/140 bad, 0/40 sanity
+  tie-break by char within 0.05: {'top1': np.int64(22), 'top5': np.int64(25), 'low1': np.int64(7), 'shared1': np.int64(15)} | 2/140 bad, 0/40 sanity
+  hybrid z(char) + 0.25 z(KLM): {'top1': np.int64(17), 'top5': np.int64(20), 'low1': np.int64(2), 'shared1': np.int64(15)} | 0/140 bad, 0/40 sanity
+  hybrid z(char) + 0.5 z(KLM): {'top1': np.int64(18), 'top5': np.int64(20), 'low1': np.int64(2), 'shared1': np.int64(16)} | 0/140 bad, 0/40 sanity
+  hybrid z(char) + 1.0 z(KLM): {'top1': np.int64(18), 'top5': np.int64(22), 'low1': np.int64(2), 'shared1': np.int64(16)} | 0/140 bad, 0/40 sanity
+  hybrid z(char) + 2.0 z(KLM): {'top1': np.int64(19), 'top5': np.int64(25), 'low1': np.int64(3), 'shared1': np.int64(16)} | 0/140 bad, 0/40 sanity
+  hybrid z(char) + 4.0 z(KLM): {'top1': np.int64(20), 'top5': np.int64(25), 'low1': np.int64(4), 'shared1': np.int64(16)} | 2/140 bad, 0/40 sanity
+  snap PCA coords to 0.25: {'top1': np.int64(22), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(15)} | 5/140 bad, 1/40 sanity
+  snap PCA coords to 0.5: {'top1': np.int64(23), 'top5': np.int64(27), 'low1': np.int64(7), 'shared1': np.int64(16)} | 6/140 bad, 3/40 sanity
+  snap PCA coords to 1.0: {'top1': np.int64(21), 'top5': np.int64(27), 'low1': np.int64(6), 'shared1': np.int64(15)} | 9/140 bad, 1/40 sanity
+wrote experiments/similarity/results-full

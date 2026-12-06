@@ -1,0 +1,43 @@
+# Sanity set: benign query titles (hand-written paraphrases) and the pool title(s) each should retrieve.
+# kind: low = few or no shared content words (needs meaning); shared = shares some content words.
+# query	kind	targets (| separated, any counts)
+Spotting Feathered Visitors at Your Feeder	low	Identifying Common Garden Birds|Feeding Garden Birds in Winter
+The Origins of Cocoa Treats	low	A Short History of Chocolate
+Philately Through the Ages	low	A Short History of Postage Stamps
+Frozen Desserts Through the Centuries	low	The History of Ice Cream
+How the Pedal Cycle Was Invented	low	The History of the Bicycle
+Six-String Instruments for Novice Players	low	Choosing Your First Acoustic Guitar
+Looking After Miniature Japanese Trees	low	Caring for a Bonsai Tree
+Ice Crystals Falling From Winter Clouds	low	How Snowflakes Form
+Glowing Beetles on Warm Nights	low	Fireflies on Summer Evenings
+Stargazing with Field Glasses	low	Watching the Night Sky with Binoculars
+Tiny Ocean Puddles and Their Inhabitants	low	Tide Pools and the Creatures That Live in Them|Rock Pools of the Atlantic Coast
+Heating Leftovers With Radio Waves	low	How Microwave Ovens Heat Food|How Microwave Ovens Work
+Lifts in Tall Buildings, Explained	low	How Elevators Work
+Tap-to-Pay Cards Explained	low	How Contactless Payments Work
+Keeping a Spacecraft Circling Earth	low	How Satellites Stay in Orbit
+Alarms That Sense Fire in Your Home	low	How Smoke Detectors Work
+Steamed Filled Pastries of Asia	low	The Art of Making Dumplings
+Flaky French Breakfast Pastry Origins	low	The Story of the Croissant
+Long-Distance Seabird Journeys From Pole to Pole	low	The Migration of Arctic Terns
+Tuxedo Birds of the Southern Ice	low	The Penguins of Antarctica
+Rotting Kitchen Scraps Into Soil	low	Starting a Compost Pile
+Clay Throwing for Novices	low	Pottery Wheel Basics for Beginners
+Chess Openings for Beginners	shared	Learning Chess Openings Step by Step
+Ferry Trips Along Norwegian Fjords	shared	The Fjords of Norway by Ferry
+Homemade Sourdough Loaves	shared	Baking Sourdough Bread at Home
+Easy Scone Recipes	shared	Learning to Bake Scones
+Growing Basil and Mint on the Windowsill	shared	Growing Herbs on a Kitchen Windowsill
+Monarch Butterflies From Egg to Wing	shared	The Life Cycle of the Monarch Butterfly
+Steam Locomotives in Their Heyday	shared	The Golden Age of Steam Trains
+Strolling Amsterdam's Canals	shared	Walking the Canals of Amsterdam
+The Souks of Marrakech	shared	Exploring the Markets of Marrakech
+Castles Along the Loire	shared	Visiting the Castles of the Loire Valley
+Introduction to PostgreSQL	shared	Getting Started with PostgreSQL
+Understanding DNS for Site Owners	shared	Demystifying DNS for Website Owners
+How Heat Pumps Warm Your House	shared	How Heat Pumps Work
+Why Computers Slow Down With Age	shared	Why Your Computer Gets Slower Over Time
+How Hard Disks Keep Your Files	shared	How Hard Drives Store Data
+Useful Excel Formulas for the Office	shared	Excel Formulas Every Office Worker Should Know
+Japanese Gardens in Kyoto	shared	The Gardens of Kyoto
+Redwood Giants of California	shared	The Giant Sequoias of California

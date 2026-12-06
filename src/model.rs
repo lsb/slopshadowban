@@ -539,6 +539,14 @@ impl Model {
     /// Feed `new` tokens, returning logits (T, VOCAB) for every new position if `all_logits`,
     /// else only the last position's (1, VOCAB).
     pub fn forward(&self, state: &mut State, new: &[u32], all_logits: bool) -> Vec<f32> {
+        self.forward_taps(state, new, all_logits, &[]).0
+    }
+
+    /// `forward`, also returning hidden states (T, DIM) for each layer in `taps`: tap `i < LAYERS`
+    /// is block `i`'s input (the attention-residual mix before its norm), tap `LAYERS` the final
+    /// normed state the `lm_head` reads. Used to try the model as a title embedder.
+    pub fn forward_taps(&self, state: &mut State, new: &[u32], all_logits: bool, taps: &[usize]) -> (Vec<f32>, Vec<Vec<f32>>) {
+        let mut tapped: Vec<Vec<f32>> = vec![Vec::new(); taps.len()];
         let t_len = new.len();
         assert!(t_len > 0);
         let offset = state.tokens.len();
@@ -577,6 +585,9 @@ impl Model {
         let mut v_first: Option<Vec<f32>> = None;
         for (i, block) in self.blocks.iter().enumerate() {
             let mut h = sources.mix(&self.queries[2 * i * DIM..(2 * i + 1) * DIM], None);
+            for (k, _) in taps.iter().enumerate().filter(|(_, l)| **l == i) {
+                tapped[k] = h.clone();
+            }
             rmsnorm_rows(&mut h, Some(&block.mixer_norm), RMS_EPS, DIM);
             let out = match (&block.mixer, &mut state.layers[i]) {
                 (Mixer::Attention(a), LayerState::Attention { keys, values }) => {
@@ -601,11 +612,15 @@ impl Model {
         }
         let mut x = sources.mix(&self.queries[2 * LAYERS * DIM..], None);
         rmsnorm_rows(&mut x, Some(&self.norm), RMS_EPS, DIM);
-        if all_logits {
+        for (k, _) in taps.iter().enumerate().filter(|(_, l)| **l == LAYERS) {
+            tapped[k] = x.clone();
+        }
+        let logits = if all_logits {
             self.lm_head.forward(&x, t_len)
         } else {
             self.lm_head.forward(&x[(t_len - 1) * DIM..], 1)
-        }
+        };
+        (logits, tapped)
     }
 
     /// N-gram memory output for tokens[offset..], given the whole token history.
