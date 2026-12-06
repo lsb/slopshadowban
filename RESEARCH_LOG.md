@@ -1239,3 +1239,50 @@ document re-parses it and can show unstyled meanwhile. (The Rust server already 
 Safari, one visit: start page, three link clicks, a JSON link: **1 stylesheet request in
 total**; every page styled (Bootstrap font, dark navbar), `adoptedStyleSheets` 1, no `<link>`
 tags, same iframe window throughout.
+
+## 2026-12-06 — Step 18: What appears first: the opening paragraph, then the sidebar, then the rest
+
+**Question (user):** how long until the right-hand side (links) appears in the browser; use
+tricks to make it seem faster. Then: show the above-the-fold parts of both columns first, the
+left (an opening paragraph) first, so the page doesn't bounce around.
+
+**Before** (Safari, two runs): navbar/title 22 ms; first article paragraph 2.4–2.5 s (the
+model wrote ~12 related titles and ~12 concepts first, nothing visible); charts, the whole
+sidebar and the footer all at once at 7.3–7.7 s. But the sidebar's content was known at 2.4 s.
+
+**Now** (`render_page`): frame head → the article's **opening paragraph** (woven with the
+links the site already has) → the article **pauses**; the sidebar starts, floated right
+(`float-lg-end col-lg-4`, Bootstrap utilities; the rest of the article flows beside it, like
+text beside a Wikipedia infobox; on phones it sits between the opening and the rest), and each
+related title (now 6, not 12: enough for the visible part) and concept appears as a link the
+moment the model has written its line (`list_with`'s new `on_item`); datasets and snippets
+(no model) → the article **resumes** → figures below a `clearfix` → footer. Nothing already on
+screen moves.
+- Resumable generation: `Slop::start` → `Generation::next` gives the next piece (same steps
+  in the same order: prefill text, pause, read, sample, decode); `respond` is a loop over it.
+  slopbench before/after the refactor alone: all outputs byte-identical. With the pause in
+  the page: article tokens identical on all 6 pages (text identical; only where links fall
+  differs).
+- The article pauses at its first `</p>`/list end; after 150 tokens also at a sentence end;
+  at 300 regardless (a first version capped at 150 and stopped an opening mid-sentence,
+  "…behavior, and the", seen in a screenshot).
+- The article card is `overflow-hidden` so it contains the floated sidebar while the rest is
+  still being written (seen in a screenshot: the sidebar hung out of the card).
+- An intermediate version (sidebar first in the HTML, article `order-first`) was replaced
+  the same hour: the user pointed out the reader sees the top of both columns first.
+
+Safari (load average 16 during the measurement: absolute times inflated, the order is the
+result): title 0.2 s → opening text 1.1 s → sidebar 2.7 s → first link 3.5 s → article resumes
+7.1 s → footer 16.8 s; the opening ended "…these majestic ecosystems." before the sidebar.
+slopbench: article tokens identical; title tokens about halved (6 titles); links 91–113 per
+page (was 95–119); JSON documents differ (they link to the titles the site stores, now fewer).
+30 tests, `apitest.mjs` ALL OK; the server streams the same order (first byte 1.5 ms).
+`docs/screenshots/page-top.png` replaced with the new layout.
+
+### Also: the packed model is in git
+
+User: commit the < 100 MiB model so the project works out of the box. 103,778,724 bytes =
+98.97 MiB, under GitHub's 100 MiB file limit (GitHub warned above its 50 MB recommendation and
+accepted it); `.gitignore` still excludes the f32 original. READMEs: no download or convert
+step needed to run; how to remake it moved to an optional section. Cost: every clone downloads
+it, and any model change adds ~100 MB to the history.

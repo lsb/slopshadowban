@@ -267,6 +267,24 @@ impl Slop {
     /// Generate the response body for `req`, passing text pieces to `sink` as they complete
     /// (the prefill first). `sink` returns `Flow::Gone` when the client is gone; so does `pause`.
     pub async fn respond(&self, variant: &str, req: &Req, kind: Kind, p: &Params, pause: &impl Pause, sink: &mut dyn FnMut(&str) -> Flow) -> Result<Stats> {
+        let mut g = self.start(variant, req, kind, p)?;
+        while let Some(piece) = g.next(pause).await? {
+            match sink(&piece) {
+                Flow::Go => {}
+                Flow::Stop => break,
+                Flow::Gone => {
+                    g.stats.disconnected = true;
+                    break;
+                }
+            }
+        }
+        Ok(g.finish())
+    }
+
+    /// A generation for `req`, ready to run: `Generation::next` gives its text piece by piece.
+    /// Nothing is computed until the first `next`. (A page pauses its article this way to write
+    /// its sidebar links, then resumes it: step 18.)
+    pub fn start(&self, variant: &str, req: &Req, kind: Kind, p: &Params) -> Result<Generation<'_>> {
         let t0 = Instant::now();
         let (prompt, prefill, text_only) = Self::render(variant, req, kind)?;
         let mut ids = self.tok.encode(&prompt);
@@ -274,97 +292,140 @@ impl Slop {
         if ids.len() > budget {
             ids.drain(..ids.len() - budget);
         }
-        let mut stats = Stats { prompt_tokens: ids.len(), ..Default::default() };
-        if !prefill.is_empty() {
-            match sink(&prefill) {
-                Flow::Go => {}
-                Flow::Stop => return Ok(stats),
-                Flow::Gone => {
-                    stats.disconnected = true;
-                    return Ok(stats);
+        Ok(Generation {
+            slop: self,
+            stats: Stats { prompt_tokens: ids.len(), ..Default::default() },
+            prefill: (!prefill.is_empty()).then_some(prefill),
+            text_only,
+            max_tokens: p.max_tokens,
+            min_tokens: p.min_tokens,
+            sampler: Sampler::new(p.temp, p.top_p, p.seed),
+            st: State::new(),
+            feed: Some(ids),
+            logits: Vec::new(),
+            out: Vec::new(),
+            sent: 0,
+            step: 0,
+            done: false,
+            t0,
+        })
+    }
+}
+
+/// One response being generated (`Slop::start`); `next` continues it.
+pub struct Generation<'a> {
+    slop: &'a Slop,
+    pub stats: Stats,
+    /// Text to hand out before any model work (the prompt's prefill), if not yet handed out.
+    prefill: Option<String>,
+    text_only: bool,
+    max_tokens: usize,
+    min_tokens: usize,
+    sampler: Sampler,
+    st: State,
+    /// Tokens the model must read before the next sample: the prompt, then each sampled token.
+    feed: Option<Vec<u32>>,
+    logits: Vec<f32>,
+    out: Vec<u32>,
+    /// Bytes of the decoded output already handed out.
+    sent: usize,
+    step: usize,
+    done: bool,
+    t0: Instant,
+}
+
+impl Generation<'_> {
+    /// The next piece of text, or None when the response is complete or `pause` said the reader
+    /// is gone (`stats.disconnected`). The same steps in the same order as one uninterrupted
+    /// generation (pause, read, sample, decode), so pausing between calls changes no output.
+    pub async fn next(&mut self, pause: &impl Pause) -> Result<Option<String>> {
+        if let Some(p) = self.prefill.take() {
+            return Ok(Some(p));
+        }
+        while !self.done && self.step < self.max_tokens {
+            if let Some(ids) = self.feed.take() {
+                if pause.pause().await == Flow::Gone {
+                    self.stats.disconnected = true;
+                    self.done = true;
+                    break;
                 }
+                self.logits = self.slop.model.forward(&mut self.st, &ids, false);
             }
-        }
-        let mut sampler = Sampler::new(p.temp, p.top_p, p.seed);
-        let mut st = State::new();
-        if pause.pause().await == Flow::Gone {
-            stats.disconnected = true;
-            return Ok(stats);
-        }
-        let mut logits = self.model.forward(&mut st, &ids, false);
-        let mut out: Vec<u32> = Vec::new();
-        let mut sent = 0usize;
-        let mut masked = vec![0.0f32; REAL_VOCAB];
-        for step in 0..p.max_tokens {
-            masked.copy_from_slice(&logits[..REAL_VOCAB]);
-            if text_only {
-                for (m, &a) in masked.iter_mut().zip(&self.angle) {
+            let mut masked = self.logits[..REAL_VOCAB].to_vec();
+            if self.text_only {
+                for (m, &a) in masked.iter_mut().zip(&self.slop.angle) {
                     if a {
                         *m = f32::NEG_INFINITY;
                     }
                 }
             }
-            if step < p.min_tokens {
+            if self.step < self.min_tokens {
                 masked[IM_END as usize] = f32::NEG_INFINITY;
                 masked[EOS as usize] = f32::NEG_INFINITY;
             }
             for id in CONTROL {
                 masked[id as usize] = f32::NEG_INFINITY; // never text, and not a way to stop
             }
-            let next = sampler.sample(&masked);
+            let next = self.sampler.sample(&masked);
+            self.step += 1;
             if next == IM_END || next == EOS {
+                self.done = true;
                 break;
             }
-            out.push(next);
-            let text = self.tok.decode(&out);
-            if !text.ends_with('\u{FFFD}') && text.len() > sent {
-                let flow = sink(&text[sent..]);
-                sent = text.len();
-                match flow {
-                    Flow::Go => {}
-                    Flow::Stop => break,
-                    Flow::Gone => {
-                        stats.disconnected = true;
-                        break;
-                    }
-                }
+            self.out.push(next);
+            self.feed = Some(vec![next]);
+            let text = self.slop.tok.decode(&self.out);
+            if !text.ends_with('\u{FFFD}') && text.len() > self.sent {
+                let piece = text[self.sent..].to_string();
+                self.sent = text.len();
+                return Ok(Some(piece));
             }
-            if pause.pause().await == Flow::Gone {
-                stats.disconnected = true;
-                break;
-            }
-            logits = self.model.forward(&mut st, &[next], false);
         }
-        stats.tokens = out.len();
-        stats.secs = t0.elapsed().as_secs_f64();
-        Ok(stats)
+        self.done = true;
+        Ok(None)
+    }
+
+    /// Tokens generated so far.
+    pub fn tokens(&self) -> usize {
+        self.out.len()
+    }
+
+    /// The statistics, once the caller is done with the generation.
+    pub fn finish(mut self) -> Stats {
+        self.stats.tokens = self.out.len();
+        self.stats.secs = self.t0.elapsed().as_secs_f64();
+        self.stats
     }
 }
 
 impl Slop {
     /// Ask the model for titles of pages related to `req.title`; stops after `n` usable ones.
     /// Lines cut off by the token limit are dropped.
-    pub async fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause) -> Result<(Vec<String>, Stats)> {
-        self.list_with("titles", req, n, max_tokens, seed, pause).await
+    pub async fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> bool) -> Result<(Vec<String>, Stats)> {
+        self.list_with("titles", req, n, max_tokens, seed, pause, on_item).await
     }
 
     /// Short names of people, places, things and ideas connected to `req.title`.
-    pub async fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause) -> Result<(Vec<String>, Stats)> {
-        self.list_with("concepts", req, n, max_tokens, seed, pause).await
+    pub async fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> bool) -> Result<(Vec<String>, Stats)> {
+        self.list_with("concepts", req, n, max_tokens, seed, pause, on_item).await
     }
 
-
     /// Run a one-item-per-line prompt and keep up to `n` usable items (cleaned as concepts for
-    /// variants starting with "concepts", else as titles).
-    /// Stopped by `pause` (`stats.disconnected`): the items so far.
-    pub async fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause) -> Result<(Vec<String>, Stats)> {
+    /// variants starting with "concepts", else as titles). `on_item` gets each kept item as soon
+    /// as its line is complete (pages show them while the rest is written); false stops the
+    /// list like a gone client. Stopped (`stats.disconnected`): the items so far.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause, on_item: &mut dyn FnMut(&str) -> bool) -> Result<(Vec<String>, Stats)> {
         let clean = if variant.starts_with("concepts") { crate::titles::clean_concept } else { crate::titles::clean_title };
         let p = Params { max_tokens, min_tokens: 0, temp: 0.8, top_p: 0.95, seed };
-        let (mut line, mut out) = (String::new(), Vec::new());
+        let (mut line, mut out, mut gone) = (String::new(), Vec::new(), false);
         let stats = self.respond(variant, req, Kind::Text, &p, pause, &mut |piece| {
             for c in piece.chars() {
                 if c == '\n' {
                     if let Some(t) = clean(&line) {
+                        if out.len() < n && !gone {
+                            gone = !on_item(&t);
+                        }
                         out.push(t);
                     }
                     line.clear();
@@ -372,11 +433,14 @@ impl Slop {
                     line.push(c);
                 }
             }
-            if out.len() >= n { Flow::Stop } else { Flow::Go }
+            if gone { Flow::Gone } else if out.len() >= n { Flow::Stop } else { Flow::Go }
         }).await?;
         if stats.tokens < max_tokens && out.len() < n && !stats.disconnected {
             // Ended on its own: the last line is complete.
-            out.extend(clean(&line));
+            if let Some(t) = clean(&line) {
+                on_item(&t);
+                out.push(t);
+            }
         }
         out.truncate(n);
         Ok((out, stats))

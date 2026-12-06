@@ -71,10 +71,14 @@ fn frame_links_the_stylesheet_and_is_balanced() {
     assert!(head.contains("<li class=\"breadcrumb-item\"><a href=\"/a/\">A</a></li>") && head.contains("aria-current=\"page\">B</li>"), "{head}");
     assert_eq!(w.links, 8, "7 nav links + 1 breadcrumb");
     w.concepts = vec!["Rome".into(), "Tiber".into()];
-    let tail = frame_tail(&mut w, &SnippetPool::builtin(10), &mut Rng::new(1), "example.com");
-    assert!(tail.contains(">See also</h2>") && tail.contains(">Rome</a>") && tail.ends_with("</html>\n"), "{tail}");
+    w.related = vec!["Roman Roads".into()];
+    let side = side_start() + &related_item("Roman Roads") + SIDE_SEE_ALSO + &concept_item("Rome") + &concept_item("Tiber")
+        + &frame_side_end(&mut w, &SnippetPool::builtin(10), &mut Rng::new(1));
+    assert!(side.contains(">See also</h2>") && side.contains(">Rome</a>") && side.contains("float-lg-end"), "{side}");
+    let tail = frame_tail(&mut w, &mut Rng::new(1), "example.com");
+    assert!(tail.ends_with("</html>\n"), "{tail}");
     assert_eq!(tail.matches("<figure").count(), 2);
-    let page = head + &tail;
+    let page = head + &side + &tail;
     for tag in ["div", "section", "ul", "ol", "aside", "main", "footer", "figure", "nav", "header", "article"] {
         assert_eq!(page.matches(&format!("<{tag} ")).count() + page.matches(&format!("<{tag}>")).count(), page.matches(&format!("</{tag}>")).count(), "<{tag}> balanced");
     }

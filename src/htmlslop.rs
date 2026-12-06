@@ -4,7 +4,7 @@
 
 use crate::jsonslop::{Rng, hash};
 use crate::titles::{SECTIONS, Titles, html_url, image_url, json_url, mentions, path_stem, unslug};
-use crate::slop::{Flow, Kind, Params, Pause, Req, Slop, Stats};
+use crate::slop::{Kind, Params, Pause, Req, Slop, Stats};
 
 /// Words too bland to link or to build URLs from.
 const BLAND: &[&str] = &[
@@ -518,9 +518,10 @@ fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool) -> Vec<(String, Stri
 /// A small "JSON" label after a dataset link.
 const JSON_BADGE: &str = "<span class=\"badge rounded-pill text-bg-success\">JSON</span>";
 
-/// Everything before the article text: head, navbar, breadcrumbs, <h1>. The markup uses only
-/// Bootstrap's stock classes (no CSS of our own); the navbar needs no JavaScript (its links
-/// scroll sideways on narrow screens instead of collapsing behind a toggler).
+/// Everything before the article text: head, navbar, breadcrumbs, the article card and its
+/// <h1>. The markup uses only Bootstrap's stock classes (no CSS of our own); the navbar needs no
+/// JavaScript (its links scroll sideways on narrow screens instead of collapsing behind a
+/// toggler).
 pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) -> String {
     let t = esc(title);
     // The logo is `loading="lazy"` like the figures: in the browser build, web/static/shell.js
@@ -575,17 +576,77 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
         out.push_str(&format!("<li class=\"breadcrumb-item active\" aria-current=\"page\">{t}</li>\n"));
     }
     out.push_str(&format!(
-        "</ol></nav>\n<div class=\"row g-4\">\n<article class=\"col-lg-8\">\n<div class=\"bg-body border rounded-3 shadow-sm p-3 p-sm-4 p-lg-5\">\n<h1 class=\"display-5 fw-bold mb-4\">{t}</h1>\n"
+        "</ol></nav>\n<article class=\"bg-body border rounded-3 shadow-sm p-3 p-sm-4 p-lg-5 overflow-hidden\">\n<h1 class=\"display-5 fw-bold mb-4\">{t}</h1>\n"
     ));
     out
 }
 
-/// Everything after the article: figures, "See also", sidebar with links and glued-on
-/// snippets, footer.
-pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, host: &str) -> String {
+/// The sidebar's start, after the article's opening paragraph: floated right on wide screens
+/// (the article's text flows beside it, as beside a Wikipedia infobox; nothing already shown
+/// moves), between the opening and the rest on narrow ones. Then the first card's list.
+pub fn side_start() -> String {
+    let mut out = String::from("<aside class=\"float-lg-end col-lg-4 ms-lg-4 mb-4\">\n");
+    card(&mut out, "Related articles");
+    out.push_str("<ol class=\"list-group list-group-flush list-group-numbered\">\n");
+    out
+}
+
+/// A sidebar card's opening: `<section>` with its heading.
+fn card(out: &mut String, heading: &str) {
+    out.push_str(&format!("<section class=\"card shadow-sm mb-4\">\n<h2 class=\"card-header h6 text-uppercase py-3\">{heading}</h2>\n"));
+}
+
+/// One related article in the sidebar's first card, sent as soon as the model has written it.
+pub fn related_item(title: &str) -> String {
+    format!(
+        "<li class=\"list-group-item\"><a class=\"link-underline link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{}\">{}</a></li>\n",
+        html_url(title),
+        esc(title)
+    )
+}
+
+/// Between the related articles and the concepts: closes the first card, opens "See also".
+pub const SIDE_SEE_ALSO: &str = "</ol>\n</section>\n<section class=\"card shadow-sm mb-4\">\n<h2 class=\"card-header h6 text-uppercase py-3\">See also</h2>\n<div class=\"card-body\">\n<ul class=\"list-inline mb-0\">\n";
+
+/// One concept in "See also", sent as soon as the model has named it.
+pub fn concept_item(concept: &str) -> String {
+    format!(
+        "<li class=\"list-inline-item mb-2\"><a class=\"btn btn-sm btn-outline-primary rounded-pill\" href=\"{}\">{}</a></li>\n",
+        html_url(concept),
+        esc(concept)
+    )
+}
+
+/// The rest of the sidebar once titles and concepts exist: datasets, snippets.
+pub fn frame_side_end(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng) -> String {
+    let mut out = String::from("</ul>\n</div>\n</section>\n");
+    card(&mut out, "Datasets");
+    out.push_str("<div class=\"list-group list-group-flush\">\n");
+    for (url, label) in link_list(weaver, 5, true) {
+        out.push_str(&format!(
+            "<a class=\"list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2\" href=\"{url}\">{label} {JSON_BADGE}</a>\n"
+        ));
+    }
+    out.push_str("</div>\n</section>\n");
+    card(&mut out, "From around the site");
+    out.push_str("<div class=\"card-body\">\n");
+    for s in pool.sample(3, rng) {
+        let mut html = String::from("<p class=\"small text-body-secondary\">");
+        for c in s.chars() {
+            escape(c, &mut html);
+        }
+        html.push_str("</p>\n");
+        out.push_str(&weaver.push(&html));
+    }
+    out.push_str("</div>\n</section>\n</aside>\n");
+    out
+}
+
+/// Everything after the article text: figures (below the sidebar too), then the footer.
+pub fn frame_tail(weaver: &mut LinkWeaver, rng: &mut Rng, host: &str) -> String {
     // Figures, chosen like links: this page's own chart (titled with this page's title, its
     // series named after this page's concepts), then the chart of one concept it links to.
-    let mut out = String::new();
+    let mut out = String::from("<div class=\"clearfix\"></div>\n");
     let mut figs = vec![(weaver.title.clone(), None)];
     if !weaver.concepts.is_empty() {
         let c = rng.pick(&weaver.concepts).clone();
@@ -606,47 +667,7 @@ pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, ho
         ));
         weaver.links += 1;
     }
-    if !weaver.concepts.is_empty() {
-        out.push_str("<section class=\"border-top pt-4 mt-4\">\n<h2 class=\"h5\">See also</h2>\n<ul class=\"list-inline mb-0\">\n");
-        for c in weaver.concepts.clone() {
-            out.push_str(&format!(
-                "<li class=\"list-inline-item mb-2\"><a class=\"btn btn-sm btn-outline-primary rounded-pill\" href=\"{}\">{}</a></li>\n",
-                html_url(&c),
-                esc(&c)
-            ));
-            weaver.links += 1;
-        }
-        out.push_str("</ul>\n</section>\n");
-    }
-    out.push_str("</div>\n</article>\n<aside class=\"col-lg-4\">\n");
-    let card = |out: &mut String, heading: &str| {
-        out.push_str(&format!("<section class=\"card shadow-sm mb-4\">\n<h2 class=\"card-header h6 text-uppercase py-3\">{heading}</h2>\n"));
-    };
-    card(&mut out, "Popular");
-    out.push_str("<ol class=\"list-group list-group-flush list-group-numbered\">\n");
-    for (url, label) in link_list(weaver, 8, false) {
-        out.push_str(&format!("<li class=\"list-group-item\"><a class=\"link-underline link-underline-opacity-0 link-underline-opacity-75-hover\" href=\"{url}\">{label}</a></li>\n"));
-    }
-    out.push_str("</ol>\n</section>\n");
-    card(&mut out, "Datasets");
-    out.push_str("<div class=\"list-group list-group-flush\">\n");
-    for (url, label) in link_list(weaver, 5, true) {
-        out.push_str(&format!(
-            "<a class=\"list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2\" href=\"{url}\">{label} {JSON_BADGE}</a>\n"
-        ));
-    }
-    out.push_str("</div>\n</section>\n");
-    card(&mut out, "From around the site");
-    out.push_str("<div class=\"card-body\">\n");
-    for s in pool.sample(3, rng) {
-        let mut html = String::from("<p class=\"small text-body-secondary\">");
-        for c in s.chars() {
-            escape(c, &mut html);
-        }
-        html.push_str("</p>\n");
-        out.push_str(&weaver.push(&html));
-    }
-    out.push_str("</div>\n</section>\n</aside>\n</div>\n</main>\n<footer class=\"bg-dark text-body-secondary pt-5 pb-4 mt-4\" data-bs-theme=\"dark\">\n<div class=\"container-xl\">\n<div class=\"row g-4\">\n");
+    out.push_str("</article>\n</main>\n<footer class=\"bg-dark text-body-secondary pt-5 pb-4 mt-4\" data-bs-theme=\"dark\">\n<div class=\"container-xl\">\n<div class=\"row g-4\">\n");
     for heading in ["Explore", "Resources", "Community", "Data"] {
         out.push_str(&format!("<section class=\"col-6 col-md-3\"><h3 class=\"h6 text-uppercase text-body-emphasis\">{heading}</h3><ul class=\"list-unstyled small\">\n"));
         let json = heading == "Data";
@@ -681,10 +702,22 @@ pub struct PageStats {
     pub links: usize,
 }
 
-/// A whole v3 page: frame head (sent immediately); the model lists titles of related pages
-/// (the link targets); the model's Markdown article, rendered and woven with links as it
-/// streams; then sidebar/footer with glued-on snippets. `sink` returns false when the client
-/// is gone; `pause` (between tokens) returns `Flow::Gone` when the reader left. Finished
+/// The article's opening is shown before the model writes the sidebar's links. It pauses where
+/// its first paragraph (or list) ends; past `OPENING_SOFT_TOKENS` also at a sentence end (an
+/// opening once stopped mid-sentence at a plain cap: "…behavior, and the"); at
+/// `OPENING_MAX_TOKENS` regardless.
+const OPENING_SOFT_TOKENS: usize = 150;
+const OPENING_MAX_TOKENS: usize = 300;
+/// Related titles the model writes for the sidebar (enough to fill it above the fold).
+const RELATED_TITLES: usize = 6;
+
+/// A whole v3 page, in the order a reader sees things appear, top to bottom: the frame head
+/// (navbar, breadcrumbs, title) at once; the article's opening paragraph; the sidebar, each
+/// related title and concept sent as a link the moment the model has written it (the article
+/// paused meanwhile, its generation kept, so its text is as if never paused); the rest of the
+/// article, rendered and woven with links as it streams; figures; footer. Nothing already shown
+/// moves (the sidebar floats right after the opening; step 18). `sink` returns false when the
+/// client is gone; `pause` (between tokens) returns `Flow::Gone` when the reader left. Finished
 /// paragraphs go into the snippet pool, titles and headings into `titles`.
 #[allow(clippy::too_many_arguments)]
 pub async fn render_page(
@@ -708,48 +741,102 @@ pub async fn render_page(
     let mut weaver = LinkWeaver::new(titles, &req.host, &req.path, link_rate);
     weaver.title = title.clone(); // a featured index page is about its featured title
     let mut ps = PageStats::default();
-    if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
+    let gone = |ps: &mut PageStats| {
         ps.article.disconnected = true;
-        return Ok(ps);
+        Ok(std::mem::take(ps))
+    };
+    if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
+        return gone(&mut ps);
     }
-    let (mut related, mut ts) = slop.related_titles(req, 12, 400, params.seed ^ 0x7177_1e5, pause).await?;
+    // The article's opening, woven with the links the site already has.
+    let mut article = slop.start(variant, req, Kind::Html, params)?;
+    let mut md = MdRenderer::default();
+    let mut ended = false;
+    loop {
+        let Some(piece) = article.next(pause).await? else {
+            ended = true;
+            break;
+        };
+        let html = md.push(&piece);
+        let n = article.tokens();
+        let opened = html.contains("</p>") || html.contains("</ul>") || html.contains("</ol>")
+            || (n >= OPENING_SOFT_TOKENS && [". ", "! ", "? "].iter().any(|e| piece.ends_with(e) || piece.ends_with(e.trim_end())))
+            || n >= OPENING_MAX_TOKENS;
+        let woven = weaver.push(&html);
+        if !woven.is_empty() && !sink(&woven) {
+            return gone(&mut ps);
+        }
+        if opened {
+            break;
+        }
+    }
+    if article.stats.disconnected {
+        return gone(&mut ps);
+    }
+    // The sidebar: the model's link targets, each shown as soon as it is written.
+    let mut streamed = 0;
+    if !sink(&side_start()) {
+        return gone(&mut ps);
+    }
+    let (mut related, mut ts) = slop
+        .related_titles(req, RELATED_TITLES, 400, params.seed ^ 0x7177_1e5, pause, &mut |t| {
+            streamed += 1;
+            sink(&related_item(t))
+        })
+        .await?;
     if related.is_empty() && !ts.disconnected {
         // Rare (1 in 80 in titlebench): a refusal or an empty list. One more draw.
-        let (r, t2) = slop.related_titles(req, 12, 400, params.seed ^ 0x5eed, pause).await?;
+        let (r, t2) = slop
+            .related_titles(req, RELATED_TITLES, 400, params.seed ^ 0x5eed, pause, &mut |t| {
+                streamed += 1;
+                sink(&related_item(t))
+            })
+            .await?;
         related = r;
         ts.tokens += t2.tokens;
         ts.secs += t2.secs;
         ts.disconnected = t2.disconnected;
     }
-    if ts.disconnected {
-        ps.titles = ts;
-        ps.article.disconnected = true;
-        return Ok(ps);
+    ps.titles = ts;
+    if ps.titles.disconnected || !sink(SIDE_SEE_ALSO) {
+        return gone(&mut ps);
     }
-    let (concepts, cs) = slop.concepts(req, 12, 120, params.seed ^ 0xc0_9ce7, pause).await?;
-    if cs.disconnected {
-        ps.concept_stats = cs;
-        ps.article.disconnected = true;
-        return Ok(ps);
+    let (concepts, cs) = slop
+        .concepts(req, 12, 120, params.seed ^ 0xc0_9ce7, pause, &mut |c| {
+            streamed += 1;
+            sink(&concept_item(c))
+        })
+        .await?;
+    weaver.links += streamed;
+    ps.concept_stats = cs;
+    if ps.concept_stats.disconnected {
+        return gone(&mut ps);
     }
     for c in &concepts {
         titles.add(c, &mut rng);
     }
-    ps.concept_stats = cs;
     titles.set_subject(&title, &concepts);
     ps.concepts = concepts.clone();
     weaver.concepts = concepts;
-    ps.titles = ts;
     ps.related = related.clone();
     for t in &related {
         titles.add(t, &mut rng);
     }
     weaver.related = related;
-    let mut md = MdRenderer::default();
-    ps.article = slop.respond(variant, req, Kind::Html, params, pause, &mut |piece| {
-        let woven = weaver.push(&md.push(piece));
-        if woven.is_empty() || sink(&woven) { Flow::Go } else { Flow::Gone }
-    }).await?;
+    if !sink(&frame_side_end(&mut weaver, pool, &mut rng)) {
+        return gone(&mut ps);
+    }
+    // The rest of the article, from where it paused.
+    if !ended {
+        while let Some(piece) = article.next(pause).await? {
+            let woven = weaver.push(&md.push(&piece));
+            if !woven.is_empty() && !sink(&woven) {
+                article.stats.disconnected = true;
+                break;
+            }
+        }
+    }
+    ps.article = article.finish();
     if !ps.article.disconnected {
         let rest = weaver.push(&md.finish());
         for h in &md.headings {
@@ -758,7 +845,7 @@ pub async fn render_page(
                 weaver.related.push(t);
             }
         }
-        let tail = frame_tail(&mut weaver, pool, &mut rng, &req.host);
+        let tail = frame_tail(&mut weaver, &mut rng, &req.host);
         ps.article.disconnected = !sink(&rest) || !sink(&tail);
         pool.add(&md.paragraphs, &mut rng);
     }

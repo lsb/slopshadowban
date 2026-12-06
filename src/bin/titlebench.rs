@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         let mut counts = Vec::new();
         for seed in 0..seeds {
             let req = Req { title: Some(page.to_string()), ..Req::new("GET", "/", "example.com") };
-            let (t, s) = block_on(slop.list_with(&variant, &req, 12, 400, seed, &NoPause))?;
+            let (t, s) = block_on(slop.list_with(&variant, &req, 12, 400, seed, &NoPause, &mut |_| true))?;
             runs += 1;
             zero += (t.is_empty()) as usize;
             under6 += (t.len() < 6) as usize;
