@@ -1,0 +1,12 @@
+/target
+/models/*/model.safetensors
+/golden*/*.npy
+/golden*/*.bin
+/reference/.venv
+
+
+# Added by cargo
+#
+# already existing elements were commented out
+
+#/target

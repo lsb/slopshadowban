@@ -1,0 +1,2 @@
+
+[F16, 4 threads] prefill 41 tok 476 tok/s | decode 2500 tok in 6.55s = 2.6 ms/tok, 382 tok/s

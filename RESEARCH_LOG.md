@@ -1,0 +1,200 @@
+# Slop Shadowban — Research Log
+
+Goal: an HTTP server that answers every request with whatever a small language model thinks
+the response should be (a "slop shadowban"/tarpit for unwanted clients). Model:
+[MinimaLabs/KLM-1.6](https://huggingface.co/MinimaLabs/KLM-1.6), run in Rust on CPU.
+Prompting/tuning comes later.
+
+Entries are newest-last. Each entry: what we tried, what we saw, what we concluded.
+
+---
+
+## 2026-12-05 — Step 0: Recon of the model
+
+**Pinned revision:** `8fabc98abe194f7450cf19ed743caa7e85a4e5b0` (files in `models/KLM-1.6/`,
+weights gitignored, 396 MB F32 safetensors).
+
+**What it is:** a 99M-param *base* model (not instruction tuned), Apache-2.0. Custom
+architecture (`trust_remote_code`), so no existing Rust crate (candle, llama.cpp, etc.) runs it.
+We have to port the forward pass by hand. `modeling_klm.py` is ~430 lines of plain PyTorch.
+
+| Piece | Detail |
+|---|---|
+| Vocab | 4160 (4100 real + 60 suppressed by `generation_config.suppress_tokens`), byte-level BPE, tied embeddings |
+| Special ids | pad 0, bos 1, eos 2, `<\|im_start\|>` `<\|im_end\|>` `<think>` `</think>`; **no BOS added** by tokenizer |
+| Layers | 24, hidden 512; layer i is attention iff `i % 4 == 3` (3,7,11,15,19,23), others Gated DeltaNet-2 |
+| GDN-2 | 4 heads × 128; q/k/v short causal depthwise conv (width 4) + SiLU; L2-normed q,k; channel-wise decay `g = -exp(A_log)·softplus(f(x)+dt_bias)` floored at -20; erase gate b, write gate w; `S ← (I − k(b⊙k)ᵀ)·diag(e^g)·S + k(w⊙v)ᵀ`; gated RMSNorm out |
+| Attention | GQA 8q/4kv, head 64, per-head QK RMSNorm, RoPE (half-rotation, θ=1e4, **absolute** position), sigmoid output gate, value residual mixing with layer 3's v |
+| Residual | *Block Attention Residuals*: no plain residual stream. Every mixer/FFN input is a softmax mix over all previous block outputs (+ embedding + n-gram memory), weighted by a learned query · RMSNorm(source). 49 learned queries (2/layer + readout). |
+| N-gram memory | sorted bigram (125k, i32 keys) / trigram (38k, i64 keys) tables, binary-search lookup, 32-d vectors projected to 512; unknown → row 0 |
+| Documents | `<eos>` resets attention mask, GDN state, conv taps, n-gram history |
+| Context | 2048 |
+
+**Sampling defaults:** temperature 0.7, top-p 0.9, max 200 new tokens.
+
+**Reference:** `reference/golden.py` (uv venv, torch 2.15, transformers 5.26) runs the official
+code and dumps golden logits + 32-token greedy continuations into `golden/`:
+
+- `"The three primary colors are"` → ` red, blue, and yellow. The primary colors are the building blocks of all other colors. The secondary colors are orange,`
+- `"Hello world.<eos>Water boils at"` → ` 212 degrees Fahrenheit. ...` (`<eos>` tokenizes to id 2 as a special token)
+- A raw HTTP request + `HTTP/1.1 200 OK` headers → 32 × `\n`. **First prompting lesson: naive
+  "here's a request, now a response" collapses into newlines.** We'll need a better frame
+  (e.g. an HTML doc start, or a few-shot) — that's for the tuning phase.
+
+PyTorch CPU speed (Python loop recurrence, M5 Max, 8 threads): ~70 ms/token on short prompts,
+~240 ms/token with a 77-token prompt (the HF generate path). Plenty of room for Rust to beat.
+
+**Toolchain:** installed rustup (user-local, `--no-modify-path`; use `~/.cargo/bin/cargo` or
+`. ~/.cargo/env`), rustc 1.100.1.
+
+**Plan:**
+1. Port the forward pass to Rust (f32, batch 1, stateful cache), check logits vs golden (max abs
+   diff), check greedy continuations match exactly.
+2. Make it fast (SIMD matvec, threads, prefill via sgemm).
+3. Sampling (temp/top-p, suppress tokens, stop conditions).
+4. HTTP server: any request → prompt → generated response, streamed.
+5. Prompt tuning for plausible-looking slop.
+
+---
+
+## 2026-12-05 — Step 1: Rust port of the forward pass — matches PyTorch
+
+`src/model.rs` (~560 lines): straight port, f32, batch 1, stateful `State` (attention KV,
+GDN-2 state + conv windows, token/doc history). Weights loaded from mmapped safetensors and
+copied into `Vec<f32>` (load: ~45 ms). Linear layers via `matrixmultiply::sgemm`, everything
+else plain loops, single-threaded. Tokenizer: HF `tokenizers` crate with `fancy-regex`.
+
+`cargo run --release --bin check` against `golden/`:
+
+| Prompt | Tokenizer | Prefill logits max\|Δ\| | Chunked+stepwise max\|Δ\| | 32-token greedy |
+|---|---|---|---|---|
+| colors (6 tok) | identical | 5.3e-5 | 5.3e-5 | exact match |
+| http (77 tok) | identical | 1.6e-4 | 6.5e-5 | exact match |
+| eos_reset (11 tok, `<eos>` mid-prompt) | identical | 6.3e-5 | 4.0e-5 | exact match |
+
+So all the subtle bits are right: document resets on `<eos>`, n-gram lookup incl. reset rules,
+conv tap masking, value residual, GQA head mapping (q head h → kv head h/2), absolute RoPE,
+attention-residual mixing, suppress tokens 4100..4159 during greedy decoding.
+
+**Speed (unoptimized, 1 thread):** ~43 ms/token decode; 77-token prefill 234 ms.
+Already ~1.6–5× faster than the PyTorch CPU path. Decode reads ~370 MB of f32 weights per
+token, so the memory-bandwidth floor on this machine is on the order of 1 ms/token — lots of
+headroom (SIMD matvec, threads, maybe bf16/int8 weights) if we want it. For a tarpit, slow
+output is arguably a feature, so speed is a "later" item.
+
+---
+
+## 2026-12-05 — Step 2: Switch to KLM-1.6-Chat; make it fast
+
+### KLM-1.6-Chat (revision `ec8e64be32057673fde9da76a31ec6af79623f9e`)
+
+Same 99M weights layout, same tokenizer. Diff of `modeling_klm.py` vs base: **only RoPE changed**,
+to YaRN (`yarn_factor` 16, original length 2048, β_fast 32, β_slow 1), which also multiplies
+cos/sin by `0.1·ln(16)+1 ≈ 1.277`. Context 32,768. Generation stops on `<|im_end|>` (4097) or
+`<eos>` (2). ChatML template; system prompt always ends with `/think` or `/no_think`; with
+thinking off the assistant turn is pre-filled with `<think>\n\n</think>\n\n`.
+
+Port change: `Model::load(dir)` now reads `config.json` and builds the RoPE/YaRN table, so one
+binary runs both models. Golden set for chat in `golden-chat/` (adds a ChatML prompt):
+all 4 prompts match (max|Δ| ≤ 1.6e-4, greedy identical). Greedy reply to "Write a haiku about
+rain." with `/no_think`: *"Crisp autumn drizzle, / Mist curls through pine trees, / Quiet night hums soft."*
+
+### Speed (decode, M5 Max: 6 P-cores + 12 E-cores, `bench` = 44-token prefill, 256 greedy tokens)
+
+| Variant | ms/token | tok/s | Notes |
+|---|---|---|---|
+| Step 1: `matrixmultiply` sgemm for M=1, 1 thread | ~43 | 23 | naive `.zip().sum()` dots don't vectorize (no FP reassociation) |
+| 16-lane FMA dot matvec, rayon, 1 thread | 8.2 | 122 | ~85% in matvec, ≈ 45 GB/s weight streaming on one core |
+| same, 4 threads | 6.4 | 156 | best rayon config |
+| same, 18 threads (default) | 20.9 | 48 | **worse**: ~250 tiny parallel calls/token; workers sleep on condvars between calls (`__psynch_cvwait` dominates the profile) and E-cores straggle |
+| **Apple Accelerate `cblas_sgemv`/`sgemm` (AMX)** | **3.4** | **~290** | ≈ 108 GB/s; prefill ~1,070 tok/s. Now default on macOS |
+
+Profile of the Accelerate build: ~75% BLAS, ~20% scalar code in `Model::forward` (mostly the
+GDN-2 recurrence: 20 layers × 4 heads × 128×128 state, two passes per token), ~5% `expf`
+(gates/decay). Build flag `--features portable` keeps the matrixmultiply+rayon path (only path
+off macOS).
+
+**Lessons:** for a 99M model, per-call overhead dominates. A thread pool that sleeps between
+calls is a loss; either a single well-tuned library call per matrix (Accelerate) or a
+spin-waiting pool with few, fused calls per layer.
+
+**Next levers, roughly by expected payoff:**
+1. Batch concurrent requests: decode B sequences per step as a matmul, reading the weights
+   once per step. For a server facing many scrapers this is the big throughput win.
+2. Half-precision weights (f16/bf16): half the bytes streamed per token.
+3. Vectorize the GDN recurrence and gates (~25% of time now).
+4. Portable path: spin-wait pool on P-cores + fused projections (only if deploying off macOS).
+
+---
+
+## 2026-12-05 — Step 3: Weight formats (f32 / f16 / FP8-E4M3) and a portable fast path
+
+**Target change:** the real deployment target is a **Raspberry Pi 5** (4× Cortex-A76 @ 2.4 GHz,
+ARMv8.2-A, NEON + fp16 arithmetic + dotprod, *no* FHM/bf16/FP8 hardware, LPDDR4X ≈ 10–17 GB/s).
+So Accelerate is out; the portable path matters, 4 threads is the default, and bytes per weight
+should matter far more on the Pi than here.
+
+### What was built
+- `src/linear.rs`: weights stored as f32, f16 (round-to-nearest-even), or FP8 E4M3 (OCP,
+  max 448) with **block scaling** (one f32 scale per 16 or 32 consecutive weights in a row;
+  `f8row` = one per row, kept for comparison). Activations and accumulation stay f32.
+- Hand-written AArch64 kernels via stable `asm!`, base ARMv8.0 instructions only (run on A76):
+  - f16: `ldp` → `fcvtl/fcvtl2` → `fmla`, 4 accumulators.
+  - E4M3 → half in 3 integer ops: `shll #8` (byte→u16 ≪ 8), `sshr #1`, `bic 0x4000`. This
+    gives the half whose value is `x·2⁻⁸` exactly, subnormals included, and the 2⁸ is folded
+    into the block scale. Then `fcvtl` + `fmla`, one `ld1r` scale and one `fmla` per block.
+  - Generic Rust fallback uses the same bit trick into f32 (`<<13`·2¹¹², `<<20`·2¹²⁰).
+    Rust's `f16` type is still unstable, so no `as f32`. Tests: all 63,488 finite halves
+    round-trip; E4M3 incl. subnormals, ties-to-even and saturation; NEON kernels == generic.
+- `src/pool.rs`: fork-join pool whose workers **spin ~2 ms then park**, epoch-tagged CAS task
+  claiming, and on macOS `QOS_CLASS_USER_INTERACTIVE` to keep threads on P-cores. Rayon is now
+  only used at load time.
+- GDN-2 recurrence parallel over its 4 heads, attention over its 8 heads. Before that, ~45%
+  of 4-thread decode was serial in `Model::forward` while workers spun.
+- `src/sample.rs`: temperature + top-p sampler (xorshift, seeded), suppresses ids ≥ 4100.
+- Binaries: `generate` (chat prompt → text + timing), `quality` (teacher-forced comparison vs
+  f32), `check` now takes a format.
+
+### Accuracy (`quality`, KLM-1.6-Chat on its own README, 7,106 tokens, teacher-forced)
+
+| Format | bytes/weight | NLL (f32: 1.8066) | ppl (f32: 6.09) | KL(f32‖fmt) | top-1 agree |
+|---|---|---|---|---|---|
+| f16 | 2 | 1.8066 (+0.0000) | 6.09 | 0.00000 | 100.00% |
+| FP8 per-row scale | ≈1.0 | 1.8623 (+0.056) | 6.44 | 0.0615 | 86.4% |
+| FP8 block 32 | 1.125 | 1.8144 (+0.008) | 6.14 | 0.0100 | 94.1% |
+| FP8 block 16 | 1.25 | 1.8154 (+0.009) | 6.14 | 0.0089 | 94.6% |
+
+f16 is lossless in practice: golden greedy matches, max|Δlogit| same as f32. A 2,500-token
+*sampled* generation was **byte-identical** to f32. Per-row FP8 is bad (one outlier
+row weight crushes the rest); block scaling cuts KL ~6–7×. Block 16 vs 32: a wash, so 32 wins on
+size. Ideas not tried yet: f16 or E8M0 (power-of-two, MX-style) block scales to cut scale
+overhead; keep the tied embedding/lm_head in f16.
+
+### Speed on the M5 Max (greedy, 512 tokens of the regex prompt, best of 3)
+
+| Format | 1 thread | 4 threads |
+|---|---|---|
+| f32 | 8.9 ms | 2.9 ms (345 tok/s) |
+| **f16** | 5.3 ms | **2.2 ms (450 tok/s)** |
+| FP8 b32 | 6.4 ms | 2.5 ms |
+| FP8 b16 | 6.8 ms | 2.7 ms |
+| (Accelerate f32, for reference) | 3.5 ms | — |
+
+On this machine decode is **not memory-bound** at 99M params: FP8 needs more instructions per
+weight than f16 (decode + scale), so f16 is fastest. History of the 4-thread f32 number:
+8.6 ms (rayon) → 6.4 (spin pool) → 4.4 (parallel heads) → 2.9 (P-core QoS). Timing noise on
+macOS was large before the QoS fix.
+
+**Prediction for the Pi 5, to verify:** f32 weights ≈ 370 MB/token at ~10–15 GB/s ⇒ ~25–35 ms/token;
+f16 ~13–18 ms; FP8-b32 (≈105 MB) ~7–10 ms. A76 compute for FP8 decode ≈ 5 ms/token at 4
+cores, so FP8 should still be bandwidth-bound there and roughly 2× faster than f16.
+
+### Qualitative: "please write ten paragraphs about regular expressions"
+
+Outputs in `experiments/regex/` (no-think, temperature 0.7, top-p 0.9, seed 1, ≤ 2,500 tokens).
+**None of the formats produce garbage.** All are fluent, on-topic, confidently vague
+boilerplate, which is exactly the slop register we want ("regular expressions play a crucial
+role in defense mechanisms…"). f32/f16 (identical) didn't stop: 22 paragraphs, 4× "In
+conclusion", cut at 2,500 tokens. FP8 b32/b16/row stopped on their own after 9–10 paragraphs.
+That's one seed each, so it says nothing about stopping behavior. This test can't tell the
+formats apart; the KL/NLL table can.

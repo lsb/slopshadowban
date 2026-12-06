@@ -1,0 +1,521 @@
+//! Linear layers with f32, f16 or FP8-E4M3 weights, and portable SIMD-friendly kernels.
+//!
+//! Weights are (out, inp) row-major as in PyTorch; y = x W^T. Decode (one token) is a
+//! matrix-vector product that streams the weights once, so its speed is set by bytes per weight.
+//! Kernels are plain Rust written so LLVM vectorizes them on any target (NEON on ARMv8.0, which
+//! covers the Raspberry Pi 5's Cortex-A76): half-precision formats are widened to f32 with integer
+//! shifts and one exact multiply by a power of two, then accumulated in f32 with FMA.
+
+use rayon::prelude::*;
+use std::str::FromStr;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// f32 weights through Apple Accelerate (AMX); macOS only.
+    Blas,
+    /// f32 weights, portable kernels.
+    F32,
+    /// IEEE half weights (round to nearest even), f32 accumulation.
+    F16,
+    /// FP8 E4M3 (OCP, max 448) weights with one f32 scale per block of this many consecutive
+    /// weights in a row (0 = one scale per row).
+    F8(usize),
+}
+
+impl FromStr for Format {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        Ok(match s {
+            "blas" => Format::Blas,
+            "f32" => Format::F32,
+            "f16" => Format::F16,
+            "f8" | "f8b16" => Format::F8(16),
+            "f8b32" => Format::F8(32),
+            "f8row" => Format::F8(0),
+            _ => anyhow::bail!("unknown weight format {s:?} (blas, f32, f16, f8b16, f8b32, f8row)"),
+        })
+    }
+}
+
+enum Store {
+    F32(Vec<f32>),
+    F16(Vec<u16>),
+    /// `scale` has inp/block entries per row and is pre-multiplied by 2^8: kernels decode
+    /// E4M3 to (true value) * 2^-8 by placing its bits in a half (or f32 at 2^-120).
+    F8 { q: Vec<u8>, scale: Vec<f32>, block: usize },
+}
+
+pub struct Linear {
+    w: Store,
+    blas: bool,
+    pub b: Option<Vec<f32>>,
+    pub out: usize,
+    pub inp: usize,
+}
+
+/// Rows per parallel task.
+const ROWS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct SendPtr(*mut f32);
+unsafe impl Send for SendPtr {}
+unsafe impl Sync for SendPtr {}
+
+impl Linear {
+    pub fn new(w: Vec<f32>, out: usize, inp: usize, format: Format) -> Self {
+        assert_eq!(w.len(), out * inp);
+        let store = match format {
+            Format::Blas | Format::F32 => Store::F32(w),
+            Format::F16 => Store::F16(w.par_iter().map(|&v| f32_to_f16(v)).collect()),
+            Format::F8(block) => {
+                let block = if block == 0 { inp } else { block };
+                assert_eq!(inp % block, 0, "block {block} must divide {inp}");
+                let scale: Vec<f32> = w
+                    .chunks(block)
+                    .map(|r| r.iter().fold(0.0f32, |m, v| m.max(v.abs())) / E4M3_MAX)
+                    .map(|s| if s > 0.0 { s } else { 1.0 })
+                    .collect();
+                let q = w
+                    .par_chunks(block)
+                    .zip(&scale)
+                    .flat_map_iter(|(r, &s)| r.iter().map(move |&v| f32_to_e4m3(v / s)))
+                    .collect();
+                Store::F8 { q, scale: scale.iter().map(|s| s * 256.0).collect(), block }
+            }
+        };
+        if format == Format::Blas && !cfg!(target_os = "macos") {
+            panic!("Format::Blas needs Apple Accelerate (macOS)");
+        }
+        Linear { w: store, blas: format == Format::Blas, b: None, out, inp }
+    }
+
+    pub fn bytes(&self) -> usize {
+        match &self.w {
+            Store::F32(w) => w.len() * 4,
+            Store::F16(w) => w.len() * 2,
+            Store::F8 { q, scale, .. } => q.len() + scale.len() * 4,
+        }
+    }
+
+    pub fn forward(&self, x: &[f32], t: usize) -> Vec<f32> {
+        debug_assert_eq!(x.len(), t * self.inp);
+        let mut y = if self.blas { self.forward_blas(x, t) } else { self.forward_native(x, t) };
+        if let Some(b) = &self.b {
+            for row in y.chunks_mut(self.out) {
+                row.iter_mut().zip(b).for_each(|(v, bb)| *v += bb);
+            }
+        }
+        y
+    }
+
+    #[cfg(target_os = "macos")]
+    fn forward_blas(&self, x: &[f32], t: usize) -> Vec<f32> {
+        let Store::F32(w) = &self.w else { unreachable!() };
+        let (inp, out) = (self.inp as i32, self.out as i32);
+        let mut y = vec![0.0f32; t * self.out];
+        unsafe {
+            if t == 1 {
+                accel::cblas_sgemv(101, 111, out, inp, 1.0, w.as_ptr(), inp, x.as_ptr(), 1, 0.0, y.as_mut_ptr(), 1);
+            } else {
+                accel::cblas_sgemm(101, 111, 112, t as i32, out, inp, 1.0, x.as_ptr(), inp, w.as_ptr(), inp, 0.0,
+                                   y.as_mut_ptr(), out);
+            }
+        }
+        y
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn forward_blas(&self, _x: &[f32], _t: usize) -> Vec<f32> {
+        unreachable!()
+    }
+
+    fn forward_native(&self, x: &[f32], t: usize) -> Vec<f32> {
+        let inp = self.inp;
+        if t == 1 {
+            let mut y = vec![0.0f32; self.out];
+            let yp = SendPtr(y.as_mut_ptr());
+            crate::pool::par_for(self.out.div_ceil(ROWS), &|ci| {
+                let yp = yp;
+                for row in ci * ROWS..((ci + 1) * ROWS).min(self.out) {
+                    // SAFETY: each task writes a disjoint range of rows
+                    unsafe { *yp.0.add(row) = self.row_dot(row, x) };
+                }
+            });
+            return y;
+        }
+        // Several tokens: decode each weight row once into f32, dot it with every token.
+        // Computed transposed (out, t) so parallel tasks own contiguous memory.
+        let mut yt = vec![0.0f32; self.out * t];
+        yt.par_chunks_mut(ROWS * t).enumerate().for_each(|(ci, yc)| {
+            let mut buf = vec![0.0f32; inp];
+            for (r, yr) in yc.chunks_mut(t).enumerate() {
+                let row = ci * ROWS + r;
+                let w: &[f32] = match &self.w {
+                    Store::F32(w) => &w[row * inp..(row + 1) * inp],
+                    Store::F16(w) => {
+                        decode_f16(&w[row * inp..(row + 1) * inp], &mut buf);
+                        &buf
+                    }
+                    Store::F8 { q, scale, block } => {
+                        let nb = inp / block;
+                        decode_e4m3(&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb], *block, &mut buf);
+                        &buf
+                    }
+                };
+                for (ti, yv) in yr.iter_mut().enumerate() {
+                    *yv = dot(w, &x[ti * inp..(ti + 1) * inp]);
+                }
+            }
+        });
+        let mut y = vec![0.0f32; t * self.out];
+        for o in 0..self.out {
+            for ti in 0..t {
+                y[ti * self.out + o] = yt[o * t + ti];
+            }
+        }
+        y
+    }
+
+    #[inline]
+    fn row_dot(&self, row: usize, x: &[f32]) -> f32 {
+        let inp = self.inp;
+        match &self.w {
+            Store::F32(w) => dot(&w[row * inp..(row + 1) * inp], x),
+            Store::F16(w) => dot_f16(&w[row * inp..(row + 1) * inp], x),
+            Store::F8 { q, scale, block } => {
+                let nb = inp / block;
+                dot_e4m3(&q[row * inp..(row + 1) * inp], &scale[row * nb..(row + 1) * nb], *block, x)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod accel {
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        pub fn cblas_sgemv(order: i32, trans: i32, m: i32, n: i32, alpha: f32, a: *const f32, lda: i32,
+                           x: *const f32, incx: i32, beta: f32, y: *mut f32, incy: i32);
+        #[allow(clippy::too_many_arguments)]
+        pub fn cblas_sgemm(order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32,
+                           lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
+    }
+}
+
+const L: usize = 16; // accumulator lanes: 4 NEON registers
+
+/// Dot product with 16 independent accumulators so it vectorizes (float adds aren't reassociated).
+#[inline]
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    let n = a.len() / L * L;
+    let mut acc = [0.0f32; L];
+    for (ca, cb) in a[..n].chunks_exact(L).zip(b[..n].chunks_exact(L)) {
+        for i in 0..L {
+            acc[i] = ca[i].mul_add(cb[i], acc[i]);
+        }
+    }
+    let mut s = acc.iter().sum::<f32>();
+    for i in n..a.len() {
+        s += a[i] * b[i];
+    }
+    s
+}
+
+// ---- f16 ----
+
+/// 2^112: rebias a half's exponent field placed in an f32 (127 - 15 = 112).
+const F16_REBIAS: f32 = f32::from_bits((127 + 112) << 23);
+
+/// Exact half -> f32 for finite halves, normal or subnormal, using only integer ops and one
+/// multiply (no f16 hardware or unstable `f16` type needed). Needs denormals not flushed to zero.
+#[inline(always)]
+pub fn f16_to_f32(h: u16) -> f32 {
+    let h = h as u32;
+    f32::from_bits(((h & 0x8000) << 16) | ((h & 0x7fff) << 13)) * F16_REBIAS
+}
+
+pub fn f32_to_f16(x: f32) -> u16 {
+    let sign = ((x.to_bits() >> 16) & 0x8000) as u16;
+    let a = x.abs();
+    if a.is_nan() {
+        return 0x7e00;
+    }
+    if a >= 65520.0 {
+        return sign | 0x7c00;
+    }
+    if a < 6.103_515_6e-5 {
+        // subnormal half: multiples of 2^-24
+        return sign | (a * 16_777_216.0).round_ties_even() as u16;
+    }
+    let bits = a.to_bits();
+    let e = (bits >> 23) as i32 - 127 + 15;
+    let m = bits & 0x7f_ffff;
+    let mut h = ((e as u32) << 10) | (m >> 13);
+    let rem = m & 0x1fff;
+    if rem > 0x1000 || (rem == 0x1000 && h & 1 == 1) {
+        h += 1; // a carry into the exponent is still correct
+    }
+    sign | h as u16
+}
+
+#[inline]
+fn dot_f16(w: &[u16], x: &[f32]) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    if w.len() % 16 == 0 && w.len() == x.len() {
+        return unsafe { neon::dot_f16(w.as_ptr(), x.as_ptr(), w.len() / 16) };
+    }
+    let n = w.len() / L * L;
+    let mut acc = [0.0f32; L];
+    for (cw, cx) in w[..n].chunks_exact(L).zip(x[..n].chunks_exact(L)) {
+        for i in 0..L {
+            acc[i] = f16_to_f32(cw[i]).mul_add(cx[i], acc[i]);
+        }
+    }
+    let mut s = acc.iter().sum::<f32>();
+    for i in n..w.len() {
+        s += f16_to_f32(w[i]) * x[i];
+    }
+    s
+}
+
+fn decode_f16(w: &[u16], out: &mut [f32]) {
+    out.iter_mut().zip(w).for_each(|(o, &h)| *o = f16_to_f32(h));
+}
+
+// ---- FP8 E4M3 (OCP): 1 sign, 4 exponent (bias 7), 3 mantissa; no infinities, 0x7f/0xff NaN ----
+
+pub const E4M3_MAX: f32 = 448.0;
+/// 2^120: rebias an E4M3 exponent field placed in an f32 (127 - 7 = 120).
+const E4M3_REBIAS: f32 = f32::from_bits((127 + 120) << 23);
+
+#[inline(always)]
+pub fn e4m3_to_f32(b: u8) -> f32 {
+    let b = b as u32;
+    f32::from_bits(((b & 0x80) << 24) | ((b & 0x7f) << 20)) * E4M3_REBIAS
+}
+
+/// Round to the nearest E4M3 value (ties to even), saturating at ±448.
+pub fn f32_to_e4m3(x: f32) -> u8 {
+    let sign = if x.is_sign_negative() { 0x80u8 } else { 0 };
+    let a = x.abs().min(E4M3_MAX);
+    // Binary search over the 127 non-negative finite codes, which are monotonic in value.
+    let (mut lo, mut hi) = (0u8, 0x7e);
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if e4m3_to_f32(mid) <= a { lo = mid } else { hi = mid }
+    }
+    let (vl, vh) = (e4m3_to_f32(lo), e4m3_to_f32(hi));
+    let code = if a - vl < vh - a || (a - vl == vh - a && lo & 1 == 0) { lo } else { hi };
+    let code = if a <= vl { lo } else { code };
+    sign | code
+}
+
+/// Block-scaled E4M3 dot product: sum over blocks of scale[b] * (w_b . x_b).
+#[inline]
+fn dot_e4m3(w: &[u8], scale: &[f32], block: usize, x: &[f32]) -> f32 {
+    #[cfg(target_arch = "aarch64")]
+    if w.len() == x.len() && (block == 16 || block == 32) {
+        return unsafe { neon::dot_e4m3(w.as_ptr(), scale.as_ptr(), x.as_ptr(), w.len() / block, block) };
+    }
+    let mut s = 0.0f32;
+    for ((wb, xb), &sc) in w.chunks(block).zip(x.chunks(block)).zip(scale) {
+        let mut acc = [0.0f32; L];
+        let n = wb.len() / L * L;
+        for (cw, cx) in wb[..n].chunks_exact(L).zip(xb[..n].chunks_exact(L)) {
+            for i in 0..L {
+                acc[i] = e4m3_to_f32(cw[i]).mul_add(cx[i], acc[i]);
+            }
+        }
+        let mut bs = acc.iter().sum::<f32>();
+        for i in n..wb.len() {
+            bs += e4m3_to_f32(wb[i]) * xb[i];
+        }
+        // e4m3_to_f32 is exact; scale carries the 2^8 the NEON path needs, so undo it here.
+        s += bs * sc * (1.0 / 256.0);
+    }
+    s
+}
+
+fn decode_e4m3(w: &[u8], scale: &[f32], block: usize, out: &mut [f32]) {
+    for ((ob, wb), &sc) in out.chunks_mut(block).zip(w.chunks(block)).zip(scale) {
+        let sc = sc * (1.0 / 256.0);
+        ob.iter_mut().zip(wb).for_each(|(o, &b)| *o = e4m3_to_f32(b) * sc);
+    }
+}
+
+/// Hand-written AArch64 kernels. Only base ARMv8.0 AdvSIMD instructions (FCVTL half->single
+/// is base), so they run on the Raspberry Pi 5's Cortex-A76 as well as Apple M-series.
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use std::arch::asm;
+
+    /// sum(w[i] as f32 * x[i]) for 16*n16 halves.
+    #[inline]
+    pub unsafe fn dot_f16(w: *const u16, x: *const f32, n16: usize) -> f32 {
+        let r: f32;
+        unsafe {
+            asm!(
+                "movi v20.16b, #0", "movi v21.16b, #0", "movi v22.16b, #0", "movi v23.16b, #0",
+                "2:",
+                "ldp q0, q1, [{w}], #32",
+                "ldp q4, q5, [{x}], #32",
+                "ldp q6, q7, [{x}], #32",
+                "fcvtl v2.4s, v0.4h",
+                "fcvtl2 v3.4s, v0.8h",
+                "fcvtl v16.4s, v1.4h",
+                "fcvtl2 v17.4s, v1.8h",
+                "fmla v20.4s, v2.4s, v4.4s",
+                "fmla v21.4s, v3.4s, v5.4s",
+                "fmla v22.4s, v16.4s, v6.4s",
+                "fmla v23.4s, v17.4s, v7.4s",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                "fadd v20.4s, v20.4s, v21.4s",
+                "fadd v22.4s, v22.4s, v23.4s",
+                "fadd v20.4s, v20.4s, v22.4s",
+                "faddp v20.4s, v20.4s, v20.4s",
+                "faddp {r:s}, v20.2s",
+                w = inout(reg) w => _, x = inout(reg) x => _, n = inout(reg) n16 => _, r = lateout(vreg) r,
+                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                out("v7") _, out("v16") _, out("v17") _, out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                options(nostack, readonly),
+            );
+        }
+        r
+    }
+
+    /// Block-scaled E4M3: for each block of 16 or 32 bytes, acc += scale * (w . x).
+    /// E4M3 -> half: (b << 8) as i16 >> 1 puts sign in bit 15 and exp+mantissa in bits 13..7
+    /// (bit 14, copied sign, is cleared), i.e. a half worth value * 2^-8, exact incl. subnormals.
+    #[inline]
+    pub unsafe fn dot_e4m3(w: *const u8, scale: *const f32, x: *const f32, n_blocks: usize, block: usize) -> f32 {
+        let r: f32;
+        macro_rules! body16 {
+            () => {
+                concat!(
+                    "ldr q0, [{w}], #16\n",
+                    "shll v1.8h, v0.8b, #8\n",
+                    "shll2 v2.8h, v0.16b, #8\n",
+                    "sshr v1.8h, v1.8h, #1\n",
+                    "sshr v2.8h, v2.8h, #1\n",
+                    "bic v1.8h, #0x40, lsl #8\n",
+                    "bic v2.8h, #0x40, lsl #8\n",
+                    "fcvtl v3.4s, v1.4h\n",
+                    "fcvtl2 v4.4s, v1.8h\n",
+                    "fcvtl v5.4s, v2.4h\n",
+                    "fcvtl2 v6.4s, v2.8h\n",
+                    "ldp q16, q17, [{x}], #32\n",
+                    "ldp q18, q19, [{x}], #32\n",
+                    "fmla v24.4s, v3.4s, v16.4s\n",
+                    "fmla v25.4s, v4.4s, v17.4s\n",
+                    "fmla v24.4s, v5.4s, v18.4s\n",
+                    "fmla v25.4s, v6.4s, v19.4s\n",
+                )
+            };
+        }
+        unsafe {
+            if block == 16 {
+                asm!(
+                    "movi v20.16b, #0", "movi v21.16b, #0",
+                    "2:",
+                    "movi v24.16b, #0", "movi v25.16b, #0",
+                    body16!(),
+                    "ld1r {{v26.4s}}, [{s}], #4",
+                    "fadd v24.4s, v24.4s, v25.4s",
+                    "fmla v20.4s, v24.4s, v26.4s",
+                    "subs {n}, {n}, #1",
+                    "b.ne 2b",
+                    "fadd v20.4s, v20.4s, v21.4s",
+                    "faddp v20.4s, v20.4s, v20.4s",
+                    "faddp {r:s}, v20.2s",
+                    w = inout(reg) w => _, x = inout(reg) x => _, s = inout(reg) scale => _,
+                    n = inout(reg) n_blocks => _, r = lateout(vreg) r,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                    out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _,
+                    out("v24") _, out("v25") _, out("v26") _,
+                    options(nostack, readonly),
+                );
+            } else {
+                debug_assert_eq!(block, 32);
+                asm!(
+                    "movi v20.16b, #0", "movi v21.16b, #0",
+                    "2:",
+                    "movi v24.16b, #0", "movi v25.16b, #0",
+                    body16!(),
+                    body16!(),
+                    "ld1r {{v26.4s}}, [{s}], #4",
+                    "fadd v24.4s, v24.4s, v25.4s",
+                    "fmla v20.4s, v24.4s, v26.4s",
+                    "subs {n}, {n}, #1",
+                    "b.ne 2b",
+                    "fadd v20.4s, v20.4s, v21.4s",
+                    "faddp v20.4s, v20.4s, v20.4s",
+                    "faddp {r:s}, v20.2s",
+                    w = inout(reg) w => _, x = inout(reg) x => _, s = inout(reg) scale => _,
+                    n = inout(reg) n_blocks => _, r = lateout(vreg) r,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _, out("v5") _, out("v6") _,
+                    out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _, out("v21") _,
+                    out("v24") _, out("v25") _, out("v26") _,
+                    options(nostack, readonly),
+                );
+            }
+        }
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f16_roundtrip_all_finite() {
+        for h in 0..=u16::MAX {
+            if h & 0x7c00 == 0x7c00 {
+                continue; // inf/nan
+            }
+            let f = f16_to_f32(h);
+            assert_eq!(f32_to_f16(f), h, "h={h:#06x} f={f}");
+        }
+        assert_eq!(f16_to_f32(0x3c00), 1.0);
+        assert_eq!(f16_to_f32(0x0001), 2f32.powi(-24));
+        assert_eq!(f16_to_f32(0xc000), -2.0);
+        assert_eq!(f32_to_f16(1.0 + 2f32.powi(-11)), 0x3c00); // tie -> even
+        assert_eq!(f32_to_f16(1.0 + 3.0 * 2f32.powi(-11)), 0x3c02);
+    }
+
+    #[test]
+    fn kernels_match_generic() {
+        let inp = 512;
+        let w: Vec<f32> = (0..inp).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.05).collect();
+        let x: Vec<f32> = (0..inp).map(|i| ((i * 104729 % 997) as f32 / 498.0 - 1.0)).collect();
+        let exact = dot(&w, &x);
+        for f in [Format::F32, Format::F16, Format::F8(16), Format::F8(32), Format::F8(0)] {
+            let l = Linear::new(w.clone(), 1, inp, f);
+            let fast = l.forward(&x, 1)[0];
+            let mut x2 = x.clone();
+            x2.extend_from_slice(&x);
+            let slow = l.forward(&x2, 2); // prefill path: decode row, generic dot
+            assert!((fast - slow[0]).abs() < 1e-4 && (fast - slow[1]).abs() < 1e-4, "{f:?} {fast} {slow:?}");
+            let mag: f32 = w.iter().zip(&x).map(|(a, b)| (a * b).abs()).sum();
+            assert!((fast - exact).abs() < 0.07 * mag, "{f:?} {fast} vs {exact}");
+        }
+    }
+
+    #[test]
+    fn e4m3_values() {
+        assert_eq!(e4m3_to_f32(0x38), 1.0); // exp 7, mant 0
+        assert_eq!(e4m3_to_f32(0x7e), 448.0);
+        assert_eq!(e4m3_to_f32(0x01), 2f32.powi(-9)); // smallest subnormal
+        assert_eq!(e4m3_to_f32(0x08), 2f32.powi(-6)); // smallest normal
+        assert_eq!(e4m3_to_f32(0xb8), -1.0);
+        for b in 0..=0x7eu8 {
+            assert_eq!(f32_to_e4m3(e4m3_to_f32(b)), b);
+            assert_eq!(f32_to_e4m3(-e4m3_to_f32(b)), b | if b == 0 { 0x80 } else { 0x80 });
+        }
+        assert_eq!(f32_to_e4m3(1000.0), 0x7e);
+        assert_eq!(f32_to_e4m3(1.0625), 0x38); // halfway 1 and 1.125 -> even (1.0)
+        assert_eq!(f32_to_e4m3(1.07), 0x39);
+    }
+}
