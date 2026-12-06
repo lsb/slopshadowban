@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 12)
+## Current state (updated 2026-12-06, after step 14)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -33,7 +33,15 @@ step 6). KL vs f32 0.00075.
   `.jpg/.gif/.webp` get the PNG chart.
 - Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
 
-**Tools** (`src/bin/`), and why each exists:
+**Browser build** (step 14): the same site as a static site, no server. `site::Site` (request
+dispatch) is shared by the server and the browser; `web/` (crate `slopweb`, wasm-bindgen)
+runs it in a Web Worker with wasm SIMD128 kernels (~7 ms/token, one thread, M5 Max in Node);
+`web/static/` is the shell (pages streamed into an iframe, links intercepted, JSON shown with
+blue links, charts as blob URLs); `web/build.sh` → `web/pkg`, `node web/site.mjs [--base /]` →
+`dist/` (deploy as plain files; unknown paths must get 404.html, e.g. S3 website "error
+document"; `.wasm` must be served as `application/wasm`).
+
+**Tools** (`src/bin/`, `web/`), and why each exists:
 
 | binary | what it does | built for |
 |---|---|---|
@@ -45,6 +53,9 @@ step 6). KL vs f32 0.00075.
 | `slopbench` | runs 10 fixed requests (6 HTML, 4 JSON) through the page/JSON generators with fixed seeds; saves outputs + `metrics.tsv` (tokens, time, links, JSON links, words, JSON validity/keys, title stats) | comparing prompt variants by numbers instead of by eye (step 8); now also a regression check: same seeds ⇒ same counts |
 | `titlebench` | runs a list prompt (titles or concepts) over page titles × N seeds; counts failures | choosing the titles and concepts prompts (steps 9, 11) |
 | `walkbench` | random walks through the site (render a page, follow a random internal link) and how soon they leave the start topic | checking that the link graph drifts between topics like Wikipedia's (step 11) |
+| `web/check.mjs` | the golden check on the wasm build in Node (`--f32`: exact port check; int8: KL vs golden next to native's) | proving the browser build computes the same model (step 14) |
+| `web/apitest.mjs` | the worker's API in Node: procedural bodies, a streamed page, cancel, preemption | regression test for the browser build without a browser (step 14) |
+| `web/serve.mjs` | serves `dist/` like a static host (files, else 404.html + 404) | testing the static site locally (step 14) |
 
 **Open:** walks still slide into abstract business/design chains via related titles (step 11);
 decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
@@ -919,3 +930,62 @@ Correctness: `check.mjs` int8 ALL OK, KL vs golden chat/colors/eos_reset/http 3.
 Open: `forward_i8` still ~60% (~91 MB of int8 weights per token ≈ 27 GB/s on one thread:
 hypothesis, not shown: loads/bandwidth now limit it); `expf` (model.rs) now 14%; no x86
 browser measured.
+
+### 14f. The static site: shell, worker, builder; verified in Safari
+
+**Shared dispatch (step 14c):** `site::Site` (which kind a path gets; JSON/charts/icons from
+code; pages and other text from the model) is used by both the axum server and the browser
+build, so the two serve the same site. Server re-checked after the move: charts, icons and
+JSON byte-identical; a page streams (first byte 0.5 ms, 98 links).
+
+**Browser API** (`web/src/lib.rs`, `Engine`): `procedural(path, host)`, `generate(path, host,
+seed, onChunk) → Promise<summary>`, `cancel()`, `content_type(path)`; plus `favicon_ico()`,
+`logo_png(n)`. The browser `Pause` yields to the event loop every ≥ 25 ms through a
+MessageChannel (setTimeout(0) is clamped to 4 ms when nested) and stops when its generation
+id is no longer current: a new `generate` or `cancel()` stops the running one at its next
+token. Bug found by the Node probe: the channel's port was never closed (Node never exited;
+in browsers, a leak); closed now.
+
+**Site** (`node web/site.mjs [--base /] [--out dist]` after `web/build.sh`), plain files for any
+static host (S3 website hosting, GitHub Pages, Cloudflare Pages):
+- `index.html` and `404.html` (the same shell: hosts serve 404.html for unknown paths, so deep
+  links and reloads start the shell, which renders the path it was opened at);
+- `favicon.ico`, `apple-touch-icon(-precomposed).png`: the logo, drawn by the wasm build at
+  site-build time (browsers ask the host for these before any script runs; identical bytes
+  to the server's);
+- `_app/shell.js` (main thread), `_app/worker.js` (the wasm "server"), `_app/pkg/`;
+- `_app/model/`: the model in 16 MiB parts named by content hash (+ config, tokenizer,
+  manifest); the worker streams parts in parallel straight into wasm memory and keeps them in
+  the Cache API (secure contexts only: https or localhost), dropping parts of other versions.
+- `node web/serve.mjs dist 8000 /`: a dev server that behaves like a static host (files, else
+  404.html with status 404). Nothing server-side is needed in production.
+
+How pages are shown: a full-window iframe; `document.open()` + `document.write(chunk)` as the
+worker streams (the browser parses exactly the server's HTML); clicks on site links are
+intercepted (`pushState`, no reload: the model stays loaded); popstate re-renders; a
+MutationObserver gives `<img src="/images/…">` blob URLs of the wasm-drawn charts (before the
+lazy images fetch: no requests reach the host) and prefixes links with the base path when the
+site lives under a sub-path. JSON: the document's own text, escaped, with every quoted site
+path a link (default blue). Images: shown alone. Other text kinds: streamed into `<pre>`.
+
+**Verified in Safari (Safari MCP), served by `web/serve.mjs`:**
+- First load: wasm + 7 model parts, model ready 0.3 s (localhost); `/` frame immediately,
+  article streaming with woven links; finished in ~18 s (106 links, 10 concepts); both
+  figures decoded (800×500, chart of the page and of a concept: series "Vacuum Cleaner
+  Equipment", "Pet Feeding Supply"…); text in charts correct.
+- Clicking a `.json` link: URL `/data/vacuum-cleaner-equipment.json`, history +1, the JSON
+  (valid, `JSON.parse` of the shown text) with 117 blue links; clicking a page link in it:
+  `<h1>` = that link's title; Back: the JSON again. **No requests reached the host** during
+  these navigations (dev-server log).
+- Reload on a deep link `/history/roman-aqueducts.html`: the host answered 404 + `404.html`,
+  the shell rendered that page; model from the Cache API (no part requests), ready in 0.1 s.
+- Bug found and fixed on the way: `site.mjs` copied only two files of `pkg/`; wasm-bindgen's
+  inline JS lives in `pkg/snippets/` (worker import failed silently: the shell now reports
+  worker errors).
+
+**`web/apitest.mjs`** (new; why: the worker's API needs a regression test that doesn't need a
+browser): procedural bodies (JSON parses, PNG/SVG/ICO), a full page (1024 article tokens,
+106 links, 674 chunks, 17 s in Node under load, the event loop kept ticking), `cancel()`
+(resolves `stopped` 0 ms after), a newer `generate` stopping an older one. ALL OK.
+Note: the newer generation's prompt prefill runs before its first pause, so the older one
+resolves 0.5–1.3 s later (harmless; the worker is busy either way).

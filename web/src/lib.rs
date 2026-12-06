@@ -15,11 +15,24 @@ fn js_err(e: impl std::fmt::Display) -> JsError {
 
 #[wasm_bindgen(inline_js = "
 export function next_task() {
-  // A macrotask without setTimeout's 4 ms clamp for nested timers.
-  return new Promise((resolve) => { const c = new MessageChannel(); c.port1.onmessage = () => resolve(); c.port2.postMessage(0); });
+  // A macrotask without setTimeout's 4 ms clamp for nested timers. The port is closed after use:
+  // open ports leak (and keep Node from exiting).
+  return new Promise((resolve) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); resolve(); }; c.port2.postMessage(0); });
 }")]
 extern "C" {
     fn next_task() -> js_sys::Promise;
+}
+
+/// The site logo as `favicon.ico` (16/32/48 px PNGs in an ICO), for the static site's files.
+#[wasm_bindgen]
+pub fn favicon_ico() -> Vec<u8> {
+    slopshadowban::imgslop::favicon_ico()
+}
+
+/// The site logo as an `n`×`n` PNG (`apple-touch-icon.png`: 180).
+#[wasm_bindgen]
+pub fn logo_png(n: u32) -> Vec<u8> {
+    slopshadowban::imgslop::logo_png(n)
 }
 
 /// The packed model file's bytes, in wasm memory. JS fills it in place (`ptr()`, `len()`) as
