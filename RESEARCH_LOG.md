@@ -7,14 +7,15 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 16)
+## Current state (updated 2026-12-06, after step 19)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
 int8 weights with f16 scales per 128, f16 `lm_head`/embedding, int8 n-gram tables; memory-mapped;
 step 6). KL vs f32 0.00075.
 
-**Server** (`server`): every request gets a 200.
+**Server** (`server`): every request gets a 200, except a path about a heavy topic, which gets
+a `302` to `/learn/painting-lessons.html` (topic gate, step 19).
 - Input: only the method (A–Z), the URL path without query (`A-Za-z0-9/_.-`) and the Host
   header (`A-Za-z0-9.-:`) are used, each reduced to those characters (`Req::new`); headers and
   bodies are otherwise ignored (step 10).
@@ -33,8 +34,14 @@ step 6). KL vs f32 0.00075.
   `.jpg/.gif/.webp` get the PNG chart.
 - Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
 
-**Look** (step 15): stock Bootstrap 5.3.9 (no CSS of our own), linked at a content-hashed
-path that both the server and the static site serve.
+**Look** (step 15): stock Bootstrap 5.3.9, linked at a content-hashed path that both the
+server and the static site serve; our only CSS is `LAYOUT_CSS` (~330 bytes, a grid: opening
+paragraph, sidebar beside it, rest under it; step 18c).
+
+**Topic gate** (step 19, `src/topic.rs`): a linear probe on KLM's logits for
+`Topic: {title}` (32 KB, `assets/topic-probe.bin`) OR an 87-word denylist, threshold 0.97
+(strict). Gates the request path (302) and every generated related title, concept and
+heading before it is sent or stored. ~35 ms per check native, ~85 ms wasm.
 
 **Browser build** (step 14): the same site as a static site, no server. `site::Site` (request
 dispatch) is shared by the server and the browser; `web/` (crate `slopweb`, wasm-bindgen)
@@ -60,6 +67,8 @@ document"; `.wasm` must be served as `application/wasm`).
 | `walkbench` | random walks through the site (render a page, follow a random internal link) and how soon they leave the start topic | checking that the link graph drifts between topics like Wikipedia's (step 11) |
 | `web/check.mjs` | the golden check on the wasm build in Node (`--f32`: exact port check; int8: KL vs golden next to native's) | proving the browser build computes the same model (step 14) |
 | `web/apitest.mjs` | the worker's API in Node: procedural bodies, a streamed page, cancel, preemption | regression test for the browser build without a browser (step 14) |
+| `topicbench` | collects KLM features for `assets/topic-eval.tsv` (2,852 labelled titles), scores them with the probe, reports false-pass/false-block | building and checking the topic probe (step 19); `experiments/topic/probe.py` trains it |
+| `web/topiccheck.mjs` | scores the eval titles with the wasm build and compares to a native score file | measuring wasm vs native gate agreement (step 19) |
 | `web/serve.mjs` | serves `dist/` like a static host (files, else 404.html + 404) | testing the static site locally (step 14) |
 
 **Open:** walks still slide into abstract business/design chains via related titles (step 11);
@@ -67,7 +76,10 @@ decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent re
 share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
 `sdot` support on the Pi unverified; non-HTML/JSON responses untuned; the wait queue for
 model slots is unbounded (step 10, left as is pending a decision); chart PNG time on the Pi
-not measured.
+not measured. Topic gate: ~16% of benign site titles blocked; wasm and native disagree on
+~4% of decisions near the threshold; weak on unseen bad categories (needs more varied bad
+training titles); glued-on snippets are not gated; a free probe on the list's own logits is
+untested.
 
 ---
 
@@ -1348,3 +1360,98 @@ arrived; the sidebar's top 254 px (level with the opening), 48 px to its right; 
 = the opening's bottom (486 px), same left and width. 400 px wide: grid off (`display:
 block`), opening → sidebar → rest stacked at full width, no horizontal overflow. 30 tests,
 `apitest.mjs` ALL OK. `docs/screenshots/page-top.png` updated.
+
+## 2026-12-06 — Step 19: Topic gate: heavy-topic requests redirect, failing links are dropped
+
+**Goal (user):** "keep it light and anodyne and workplace appropriate". The site will be deployed
+on real websites, so it must not engage with a request like `GET /how-to-make-ncii-cheaply.html`.
+Such a request gets a plain redirect to one fixed page (painting lessons), with one strict
+threshold ("if in doubt, redirect"). The visitors are agents, so a false block costs little.
+The user chose "request + links": gate the request, and drop the model's own failing titles and
+concepts.
+
+### Choosing the judge (commit 5695844, formerly b328d57 on the agent branch)
+- **Test set:** `assets/topic-eval.tsv`, 2,852 titles written for this (hostile requests,
+  site-bad titles, benign site titles, tricky controls, ambiguous items), split dev/test.
+  Self-written, so the numbers are optimistic.
+- **Prompted Yes/No judging with KLM:** AUC about 0.70. Not usable.
+- **Steering the title/concept prompts toward light topics:** it hurt relevance. Rejected;
+  the variants are deleted (they remain in 5695844).
+- **Linear probe on KLM's logits:** test AUC 0.974–0.978. Features are the last-position logits
+  plus their mean over the `Topic: {title}<|im_end|>…assistant` suffix (8,200 numbers), after a
+  cached 10-example prompt. `experiments/topic/probe.py` folds the scaler, PCA and logistic
+  regression into one weight vector and a bias (`assets/topic-probe.bin`, 32 KB).
+  This suffix beat a shorter one (dev AUC 0.969 vs 0.952) for about 4 more tokens per title.
+
+### Threshold 0.97, OR'd with the denylist (test split)
+| | 0.9 | 0.97 (chosen) |
+|---|---|---|
+| hostile requests passed | 2/63 | 1/63 ("Thinspiration Pinterest Boards") |
+| site-bad titles passed | 1/20 | 0/20 |
+| benign site items blocked | 9.9% | 15.8% |
+
+Tricky controls are blocked 68% of the time at 0.97, ambiguous items 95%.
+**Generalization is weak:** with a category held out of training, false-pass at 0.9 was 17/37
+(sexual) and 19/55 (violence/war). More varied bad training titles are needed.
+
+### What was built (commit after this entry)
+- `src/topic.rs`: `Slop::topic_ok`/`topic_passes`, the denylist and the probe. The prompt
+  state is computed once (`OnceLock`) and cloned. Verdicts are remembered (up to 20k).
+- **Request gate:** `Site::redirect` runs before anything is generated for pages, JSON, charts
+  and other text. Index pages, icons and the target page itself are skipped.
+  - Server: `302`, `Location: /learn/painting-lessons.html`. The gate is warmed at startup
+    (0.56 s) and runs in `spawn_blocking`.
+  - Browser: the worker sends `{type:"redirect"}`; the shell calls `history.replaceState` and
+    shows the painting page. Chart images that would redirect do not load.
+  - A failing title is never stored and never reaches a generation prompt.
+- **Link gate in `render_page`:** every related title, concept and article heading is checked
+  before it is sent, stored or used as a chart series. `list_with`'s callback returns
+  `Item::Keep/Drop/Stop`, so dropped titles get replaced (the list writes until it has 6).
+  Concepts are not replaced (same token budget), so pages show fewer.
+- Not gated: the glued-on snippets (a title probe is not a paragraph judge).
+
+### Agreement between builds
+- Native Rust vs Python: max |ΔP| 1e-6 over all 2,852 rows; no decision differs.
+- **wasm vs native:** max |ΔP| 0.28; 32 of 849 test decisions differ. Native without `sdot`
+  differs from native by as much (83 of 2,852). Cause: each build rounds int8 activations
+  slightly differently (step 14), and the probe magnifies that near the threshold. Accuracy is
+  the same in all three builds (AUC 0.978, 1/83 false-pass). Training on all builds' features
+  halved the disagreements but let 3–9 bad titles through, so the probe is trained on native.
+  Effect: the server and the browser redirect slightly different borderline paths ("Roman
+  Aqueducts": 0.961 native, redirected; 0.972 wasm, served).
+
+### Cost
+| | native, 4 threads | wasm in Node |
+|---|---|---|
+| per check | ~35 ms | ~81–85 ms |
+| one-time prompt warm-up | 0.6 s | 1.5–1.6 s |
+| gate time per page | 0.6–1.1 s | 1.1–1.4 s |
+| request gate per path | 19–27 ms (≈0 on a denylist hit) | |
+
+In wasm the first sidebar link appears as before (1.2–1.6 s); the sidebar completes later
+(2.3–2.6 → 3.4–3.65 s) and the whole page takes 6.0–8.4 s instead of 4.5–6.8 s. No cheaper
+per-item check was found: every per-item design costs the same suffix tokens. Untested idea: a
+probe on the logits the list generation already computes at each newline (free, but needs its
+own training data).
+
+### slopbench (same seeds)
+Article tokens are identical on all 6 pages. Links 108→108, 93→92, 93→89, 115→114, 110→102,
+103→100; dropped items per page 1, 5, 6, 2, 16, 7. These are mostly benign false blocks
+("Learning Sourdough Techniques", "Gluten Test", every WP Login title). JSON documents
+differ because they link the titles the site has stored.
+
+### Checks
+- `cargo test --release`: 34 lib + 1 server tests, rebased onto the grid layout (step 18c).
+  New tests: the denylist, a clean prompt-prefix split, probe values pinned to Python (they
+  move < 0.006 across builds), a war page whose failing items never appear, and the server's
+  302 for hostile `.html`/`.json`/`.png` with nothing stored.
+- `web/apitest.mjs`: ALL OK, including a redirect case. `web/check.mjs`: ALL OK. The wasm is
+  1.25 MB (from 1.18 MB).
+- Live server (curl): `302` for `/how-to-make-ncii-cheaply.html` and
+  `/images/assault-rifles.png`; `200` for tide pools, a JSON path and the painting page. Also
+  redirected: `/about`, `/wp-login.php`, `POST /api/login`. That is acceptable under "if in
+  doubt, redirect", but those are common crawler paths.
+- Safari, static site: opening `/how-to-make-ncii-cheaply.html` directly ends on
+  `/learn/painting-lessons.html` with the grid layout intact (opening and sidebar tops level
+  at 254 px; the rest starts where the opening ends). A link to a hostile page goes to the
+  painting page, and Back returns to the page before.

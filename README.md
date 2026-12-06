@@ -11,7 +11,7 @@ browser, as a static website with no server at all.
 
 ## In brief
 
-- **Every URL works.** Any path gets a `200 OK`: article pages for HTML paths, large JSON
+- **Every URL works.** Any path on a light topic gets a `200 OK`: article pages for HTML paths, large JSON
   documents for `.json`, charts for image paths. A link's text is the title of the page it
   leads to, and a chart is about the page that its URL names.
 - **It stays light.** A path about a heavy topic (violence, sex, drugs, weapons, crime,
