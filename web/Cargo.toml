@@ -2,6 +2,7 @@
 name = "slopweb"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-or-later"
 publish = false
 description = "The slop site in the browser: the model, page/JSON/chart generators as a wasm module for a Web Worker"
 
