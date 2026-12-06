@@ -11,7 +11,7 @@ pub use crate::quant::QuantSpec;
 use crate::buf::Buf;
 use crate::linear::{f16_to_f32, f32_to_f16};
 use crate::quant::{Table, TableData, TableFormat};
-use crate::linear::{Linear, dot};
+use crate::linear::{Linear, dot, exp_in_place};
 
 #[derive(Clone, Copy)]
 struct SendPtr(*mut f32);
@@ -587,8 +587,9 @@ impl Model {
             rmsnorm_rows(&mut f, Some(&block.ffn_norm), RMS_EPS, DIM);
             let mut g = block.ffn_gate.forward(&f, t_len);
             let u = block.ffn_up.forward(&f, t_len);
+            silu_in_place(&mut g);
             for (gv, uv) in g.iter_mut().zip(&u) {
-                *gv = silu(*gv) * uv;
+                *gv *= uv;
             }
             let mut y = block.ffn_down.forward(&g, t_len);
             for (yv, ov) in y.iter_mut().zip(&out) {
@@ -770,8 +771,10 @@ impl Attention {
                 }
             }
         });
+        let mut gate = gate;
+        sigmoid_in_place(&mut gate);
         for (o, g) in out.iter_mut().zip(&gate) {
-            *o *= sigmoid(*g);
+            *o *= g;
         }
         self.o_proj.forward(&out, t_len)
     }
@@ -835,18 +838,30 @@ impl Gdn {
         }
         // log decay
         let mut gl = self.f_proj1.forward(&self.f_proj0.forward(x, t_len), t_len);
+        // (The exps of each step run over the whole slice: four at a time on wasm.)
         let ceiling = (-DECAY_FLOOR).ln();
-        for (idx, g) in gl.iter_mut().enumerate() {
-            let c = idx % GDN_INNER;
-            let s = *g + self.dt_bias[c];
-            let log_act = if s < -20.0 { s } else { softplus(s.max(-20.0)).ln() };
-            let log_mag = self.a_log[c / GDN_DIM] + log_act;
-            *g = if log_mag >= ceiling { DECAY_FLOOR } else { -log_mag.min(ceiling).exp() };
+        gl.iter_mut().enumerate().for_each(|(idx, g)| *g += self.dt_bias[idx % GDN_INNER]);
+        // softplus(s.max(-20)), PyTorch's with threshold 20
+        let mut e: Vec<f32> = gl.iter().map(|s| s.max(-20.0)).collect();
+        exp_in_place(&mut e);
+        for (idx, (g, e)) in gl.iter_mut().zip(&mut e).enumerate() {
+            let (s, x) = (*g, g.max(-20.0));
+            let softplus = if x > 20.0 { x } else { e.ln_1p() };
+            let log_act = if s < -20.0 { s } else { softplus.ln() };
+            let log_mag = self.a_log[idx % GDN_INNER / GDN_DIM] + log_act;
+            *g = log_mag;
+            *e = log_mag.min(ceiling);
         }
+        exp_in_place(&mut e);
+        for (g, e) in gl.iter_mut().zip(&e) {
+            *g = if *g >= ceiling { DECAY_FLOOR } else { -e };
+        }
+        // decay factors e^g, used by the recurrence below
+        exp_in_place(&mut gl);
         let mut b = self.b_proj.forward(x, t_len);
-        b.iter_mut().for_each(|v| *v = sigmoid(*v));
+        sigmoid_in_place(&mut b);
         let mut w = self.w_proj.forward(x, t_len);
-        w.iter_mut().for_each(|v| *v = sigmoid(*v));
+        sigmoid_in_place(&mut w);
 
         let mut o = vec![0.0f32; t_len * GDN_INNER];
         // Heads are independent: one task per head, each walks all T steps of its own state.
@@ -864,7 +879,7 @@ impl Gdn {
                 let (qt, kt, vt, gt, bt, wt) =
                     (&q[r.clone()], &k[r.clone()], &v[r.clone()], &gl[r.clone()], &b[r.clone()], &w[r.clone()]);
                 for i in 0..GDN_DIM {
-                    decay[i] = if starts[t] { 0.0 } else { gt[i].exp() };
+                    decay[i] = if starts[t] { 0.0 } else { gt[i] };
                     bk[i] = bt[i] * kt[i];
                 }
                 // S <- diag(e^g) S ; erase = (b*k)^T S
@@ -895,9 +910,10 @@ impl Gdn {
             }
         });
         rmsnorm_rows(&mut o, Some(&self.o_norm), GDN_NORM_EPS, GDN_DIM);
-        let gate = self.g_proj1.forward(&self.g_proj0.forward(x, t_len), t_len);
+        let mut gate = self.g_proj1.forward(&self.g_proj0.forward(x, t_len), t_len);
+        sigmoid_in_place(&mut gate);
         for (ov, g) in o.iter_mut().zip(&gate) {
-            *ov *= sigmoid(*g);
+            *ov *= g;
         }
         self.o_proj.forward(&o, t_len)
     }
@@ -923,7 +939,7 @@ fn short_conv(weight: &[f32], x: Vec<f32>, t_len: usize, pos: &[usize], window: 
             }
         }
     }
-    out.iter_mut().for_each(|v| *v = silu(*v));
+    silu_in_place(&mut out);
     window.copy_from_slice(&ext[t_len * c..]);
     out
 }
@@ -946,23 +962,25 @@ fn l2norm(x: &mut [f32]) {
 
 pub fn softmax(x: &mut [f32]) {
     let m = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    x.iter_mut().for_each(|v| *v -= m);
+    exp_in_place(x);
     let mut sum = 0.0;
-    for v in x.iter_mut() {
-        *v = (*v - m).exp();
+    for v in x.iter() {
         sum += *v;
     }
     x.iter_mut().for_each(|v| *v /= sum);
 }
 
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+/// 1 / (1 + e^-x) for every element.
+fn sigmoid_in_place(x: &mut [f32]) {
+    x.iter_mut().for_each(|v| *v = -*v);
+    exp_in_place(x);
+    x.iter_mut().for_each(|v| *v = 1.0 / (1.0 + *v));
 }
 
-fn silu(x: f32) -> f32 {
-    x * sigmoid(x)
-}
-
-fn softplus(x: f32) -> f32 {
-    // PyTorch softplus with threshold 20
-    if x > 20.0 { x } else { x.exp().ln_1p() }
+/// x * sigmoid(x) for every element.
+fn silu_in_place(x: &mut [f32]) {
+    let mut s = x.to_vec();
+    sigmoid_in_place(&mut s);
+    x.iter_mut().zip(&s).for_each(|(v, s)| *v *= s);
 }

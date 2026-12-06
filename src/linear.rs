@@ -313,8 +313,30 @@ impl Linear {
         let yp = SendPtr(y.as_mut_ptr());
         crate::pool::par_for(out.div_ceil(ROWS), &|ci| {
             let yp = yp;
+            let rows = ci * ROWS..((ci + 1) * ROWS).min(out);
+            // wasm: a few tokens at a time against every row of this task, each weight vector
+            // loaded once for those tokens (one thread: prefill is bound by instructions).
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            if xblock == 32 && block % 32 == 0 {
+                let ws: Vec<f32> = scale[rows.start * nb..rows.end * nb].iter().map(|&h| f16_to_f32(h)).collect();
+                let mut ti = 0;
+                while ti < t {
+                    let n = (t - ti).min(wasm::TOKENS);
+                    let (xqt, xst) = (&xq[ti * inp..(ti + n) * inp], &xs[ti * nxb..(ti + n) * nxb]);
+                    for (r, row) in rows.clone().enumerate() {
+                        let mut v = [0.0f32; wasm::TOKENS];
+                        wasm::dot_i8_nested(&q[row * inp..(row + 1) * inp], &ws[r * nb..(r + 1) * nb], xqt, xst, block / 32, &mut v[..n]);
+                        for (k, &v) in v[..n].iter().enumerate() {
+                            // SAFETY: each task writes a disjoint set of output columns
+                            unsafe { *yp.0.add((ti + k) * out + row) = v };
+                        }
+                    }
+                    ti += n;
+                }
+                return;
+            }
             let mut wsr = vec![0.0f32; nb];
-            for row in ci * ROWS..((ci + 1) * ROWS).min(out) {
+            for row in rows {
                 let wr = &q[row * inp..(row + 1) * inp];
                 wsr.iter_mut().zip(&scale[row * nb..(row + 1) * nb]).for_each(|(o, &h)| *o = f16_to_f32(h));
                 for ti in 0..t {
@@ -377,6 +399,15 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
         s += a[i] * b[i];
     }
     s
+}
+
+/// `x = x.exp()` for every element, with the same results as `f32::exp` (on wasm, four at a
+/// time: an exact SIMD copy of the scalar `expf`).
+pub fn exp_in_place(x: &mut [f32]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    wasm::exp_in_place(x);
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    x.iter_mut().for_each(|v| *v = v.exp());
 }
 
 // ---- f16 ----
@@ -558,8 +589,10 @@ fn dot_i8(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], wblock: usize, xblock: usi
         }
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    if xblock == 32 && wblock % 32 == 0 && w.len() == x.len() && ws.len() * wblock == w.len() && xs.len() * 32 == x.len() {
-        return wasm::dot_i8_nested(w, ws, x, xs, wblock / 32);
+    if xblock == 32 && wblock % 32 == 0 {
+        let mut r = [0.0f32];
+        wasm::dot_i8_nested(w, ws, x, xs, wblock / 32, &mut r);
+        return r[0];
     }
     dot_i8_generic(w, ws, x, xs, wblock, xblock)
 }
@@ -1077,32 +1110,129 @@ mod wasm {
         }
     }
 
-    /// Integer dot of 16 int8 pairs into 4 int32 lanes: sign-extend to i16, then
-    /// `i32x4.dot_i16x8_s` (pairwise products summed; exact).
+    /// `f32::exp` on four lanes, bit for bit as the wasm build's scalar `expf` (the `libm`
+    /// crate's port of FreeBSD/musl `e_expf.c`: reduction by k*ln2 in two parts, a degree-2
+    /// rational approximation, then a scale by 2^k). Lanes outside the plain range
+    /// (|x| >= 87.34 or <= 2^-14, NaN) make the caller fall back to the scalar function.
+    /// Checked against `f32::exp` on wasm for all 2^32 inputs: no bit differs (wasm has no
+    /// FMA, so both round every operation alike).
     #[inline(always)]
-    fn dot16(a: v128, b: v128) -> v128 {
-        i32x4_add(
-            i32x4_dot_i16x8(i16x8_extend_low_i8x16(a), i16x8_extend_low_i8x16(b)),
-            i32x4_dot_i16x8(i16x8_extend_high_i8x16(a), i16x8_extend_high_i8x16(b)),
-        )
+    fn exp4(x: v128) -> Option<v128> {
+        const LN2_HI: f32 = 6.9314575195e-01;
+        const LN2_LO: f32 = 1.4286067653e-06;
+        const INV_LN2: f32 = 1.4426950216e+00;
+        const P1: f32 = 1.6666625440e-1;
+        const P2: f32 = -2.7667332906e-3;
+        let hx = v128_and(x, u32x4_splat(0x7fff_ffff));
+        let special = v128_or(u32x4_ge(hx, u32x4_splat(0x42ae_ac50)), u32x4_le(hx, u32x4_splat(0x3900_0000)));
+        if v128_any_true(special) {
+            return None;
+        }
+        let sign = v128_and(x, u32x4_splat(0x8000_0000));
+        // |x| > 1.5 ln2: k = (int)(x/ln2 ± 0.5); |x| > 0.5 ln2: k = ±1; else k = 0
+        let kbig = i32x4_trunc_sat_f32x4(f32x4_add(f32x4_mul(f32x4_splat(INV_LN2), x), v128_or(sign, f32x4_splat(0.5))));
+        let kmid = v128_or(v128_and(i32x4_shr(x, 31), i32x4_splat(-2)), i32x4_splat(1)); // 1 - 2*sign
+        let k = v128_bitselect(kbig, v128_and(kmid, u32x4_gt(hx, u32x4_splat(0x3eb1_7218))), u32x4_gt(hx, u32x4_splat(0x3f85_1592)));
+        let kf = f32x4_convert_i32x4(k);
+        let hi = f32x4_sub(x, f32x4_mul(kf, f32x4_splat(LN2_HI)));
+        let lo = f32x4_mul(kf, f32x4_splat(LN2_LO));
+        let r = f32x4_sub(hi, lo);
+        let rr = f32x4_mul(r, r);
+        let c = f32x4_sub(r, f32x4_mul(rr, f32x4_add(f32x4_splat(P1), f32x4_mul(rr, f32x4_splat(P2)))));
+        let q = f32x4_div(f32x4_mul(r, c), f32x4_sub(f32x4_splat(2.0), c));
+        let y = f32x4_add(f32x4_splat(1.0), f32x4_add(f32x4_sub(q, lo), hi));
+        // scalbnf(y, k) for -126 <= k <= 126: one multiply by 2^k
+        Some(f32x4_mul(y, i32x4_shl(i32x4_add(k, i32x4_splat(127)), 23)))
+    }
+
+    pub fn exp_in_place(x: &mut [f32]) {
+        let (chunks, rest) = x.as_chunks_mut::<4>();
+        for c in chunks {
+            // SAFETY: c is 16 bytes; wasm loads/stores need no alignment
+            let v = unsafe { v128_load(c.as_ptr() as *const v128) };
+            match exp4(v) {
+                Some(e) => unsafe { v128_store(c.as_mut_ptr() as *mut v128, e) },
+                None => c.iter_mut().for_each(|v| *v = v.exp()),
+            }
+        }
+        rest.iter_mut().for_each(|v| *v = v.exp());
+    }
+
+    /// Most tokens `dot_i8_nested` takes at once.
+    pub const TOKENS: usize = 4;
+
+    /// Integer dot of 32 int8 pairs (weights `w0`, `w1`; activations at `x`) into 4 int32
+    /// lanes: i8 x i8 -> i16 products (`extmul`), the low and high half added in i16, then
+    /// pairs added into i32. Lane j sums products 2j, 2j+1, 8+2j, 9+2j of each 16, as
+    /// `i32x4.dot_i16x8_s` on sign-extended halves would (exact integers either way). The i16
+    /// add can't overflow: activations from `quantize_i8` are within ±127, so two products
+    /// are at most 2 * 128 * 127 = 32512 in magnitude.
+    #[inline(always)]
+    unsafe fn dot32(w0: v128, w1: v128, x: *const i8) -> v128 {
+        // SAFETY: the caller passes 32 readable bytes; wasm loads need no alignment
+        let (x0, x1) = unsafe { (v128_load(x as *const v128), v128_load(x.add(16) as *const v128)) };
+        let a = i16x8_add(i16x8_extmul_low_i8x16(w0, x0), i16x8_extmul_high_i8x16(w0, x0));
+        let b = i16x8_add(i16x8_extmul_low_i8x16(w1, x1), i16x8_extmul_high_i8x16(w1, x1));
+        i32x4_add(i32x4_extadd_pairwise_i16x8(a), i32x4_extadd_pairwise_i16x8(b))
+    }
+
+    #[inline(always)]
+    fn nested<const N: usize>(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], per: usize, out: &mut [f32]) {
+        let len = w.len();
+        let nxb = len / 32;
+        assert!(len % 32 == 0 && ws.len() * per == nxb && x.len() == N * len && xs.len() == N * nxb && out.len() == N);
+        let (wp, xp, xsp) = (w.as_ptr(), x.as_ptr(), xs.as_ptr());
+        // One named accumulator pair per token (not arrays: LLVM kept an array of four v128
+        // in linear memory, loads and stores in the inner loop).
+        let z = f32x4_splat(0.0);
+        let (mut a0, mut a1, mut a2, mut a3) = (z, z, z, z);
+        for (bi, &s) in ws.iter().enumerate() {
+            let (mut i0, mut i1, mut i2, mut i3) = (z, z, z, z);
+            for j in bi * per..(bi + 1) * per {
+                // SAFETY: j < nxb, so 32*j+32 <= len for the weights and for each token's
+                // activations (k*len + 32*j + 32 <= N*len), and k*nxb + j < N*nxb (asserted)
+                unsafe {
+                    let (w0, w1) = (v128_load(wp.add(32 * j) as *const v128), v128_load(wp.add(32 * j + 16) as *const v128));
+                    let step = |inner: v128, k: usize| {
+                        let d = dot32(w0, w1, xp.add(k * len + 32 * j));
+                        f32x4_add(inner, f32x4_mul(f32x4_convert_i32x4(d), f32x4_splat(*xsp.add(k * nxb + j))))
+                    };
+                    i0 = step(i0, 0);
+                    if N > 1 {
+                        i1 = step(i1, 1);
+                    }
+                    if N > 2 {
+                        i2 = step(i2, 2);
+                    }
+                    if N > 3 {
+                        i3 = step(i3, 3);
+                    }
+                }
+            }
+            let sv = f32x4_splat(s);
+            a0 = f32x4_add(a0, f32x4_mul(i0, sv));
+            a1 = f32x4_add(a1, f32x4_mul(i1, sv));
+            a2 = f32x4_add(a2, f32x4_mul(i2, sv));
+            a3 = f32x4_add(a3, f32x4_mul(i3, sv));
+        }
+        for (o, acc) in out.iter_mut().zip([a0, a1, a2, a3]) {
+            *o = hsum(acc);
+        }
     }
 
     /// Weight blocks of 32*`per` int8 with one scale `ws`, activation blocks of 32 with their
     /// own scales `xs`: per weight block, inner = sum_j xs[j] * (int dot of block j);
-    /// acc += ws * inner (as `neon::dot_i8_nested`).
+    /// acc += ws * inner (as `neon::dot_i8_nested`). `x`/`xs` hold `out.len()` (1..=TOKENS)
+    /// tokens one after another; each 32 weights are loaded once for all of them.
     #[inline]
-    pub fn dot_i8_nested(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], per: usize) -> f32 {
-        let mut acc = f32x4_splat(0.0);
-        let mut blocks = w.chunks_exact(32).zip(x.chunks_exact(32)).zip(xs);
-        for &s in ws {
-            let mut inner = f32x4_splat(0.0);
-            for ((wb, xb), &sx) in blocks.by_ref().take(per) {
-                let d = i32x4_add(dot16(load(wb), load(xb)), dot16(load(&wb[16..]), load(&xb[16..])));
-                inner = f32x4_add(inner, f32x4_mul(f32x4_convert_i32x4(d), f32x4_splat(sx)));
-            }
-            acc = f32x4_add(acc, f32x4_mul(inner, f32x4_splat(s)));
+    pub fn dot_i8_nested(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], per: usize, out: &mut [f32]) {
+        match out.len() {
+            1 => nested::<1>(w, ws, x, xs, per, out),
+            2 => nested::<2>(w, ws, x, xs, per, out),
+            3 => nested::<3>(w, ws, x, xs, per, out),
+            4 => nested::<4>(w, ws, x, xs, per, out),
+            n => unreachable!("{n} tokens"),
         }
-        hsum(acc)
     }
 }
 
