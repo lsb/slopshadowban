@@ -868,3 +868,18 @@ Results (Node 26, M5 Max, one thread, the scalar fallback kernels, no SIMD yet):
   libm (`exp`) differences into whole-step rounding flips. KL vs golden is the same for all
   three builds within that spread, so `check.mjs` judges int8 by KL (wasm < 2× native + 1e-3).
 - Load: 47–56 ms for the int8 file already in memory (views in place).
+
+### 14b. Generation is `async`, with a pause point per token (for cancelling in the browser)
+
+`Slop::respond`, `list_with`, `related_titles`, `concepts` and `render_page` are `async fn`s
+taking `pause: &impl Pause`, awaited before the prompt and before each next token;
+`Flow::Gone` from it stops the generation like a gone client (`stats.disconnected`; a page
+stopped during its titles or concepts returns before the article and stores nothing).
+Native callers pass `NoPause` (a ready future) and run them with `slop::block_on` (a
+noop-waker poll loop; finishes on the first poll). Also fixed on the way: a list stopped
+early no longer keeps its cut-off last line.
+
+Check: slopbench (same seeds) vs step 14a's baseline: all 10 outputs (6 pages, 4 JSON)
+byte-identical; metrics identical except timing. Decode 4.8–5.2 vs 3.5–4.4 ms/tok, measured
+while another agent's wasm builds/benchmarks ran on the same machine: not comparable (to be
+re-measured on a quiet machine).

@@ -139,6 +139,35 @@ pub enum Flow {
     Gone,
 }
 
+/// Where a generation may stop for a moment: before the prompt and once per token. The
+/// browser build yields to the worker's event loop there, so it hears when the reader left the
+/// page (its generation loop is otherwise synchronous); natively nothing waits (`NoPause`).
+pub trait Pause {
+    /// `Flow::Gone` stops the generation: the reader is gone.
+    fn pause(&self) -> impl Future<Output = Flow>;
+}
+
+/// Never pauses: native callers, driven by `block_on`.
+pub struct NoPause;
+
+impl Pause for NoPause {
+    fn pause(&self) -> impl Future<Output = Flow> {
+        std::future::ready(Flow::Go)
+    }
+}
+
+/// Run `f` to completion on this thread. For futures that never wait on anything outside
+/// themselves (generation with `NoPause`): they finish on the first poll.
+pub fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
 /// A prompt: system text, user text and the start of the assistant's reply.
 /// `{host}`, `{path}`, `{method}`, `{kind}`, `{title}` are substituted.
 pub struct Prompt {
@@ -236,8 +265,8 @@ impl Slop {
     }
 
     /// Generate the response body for `req`, passing text pieces to `sink` as they complete
-    /// (the prefill first). `sink` returns false when the client is gone.
-    pub fn respond(&self, variant: &str, req: &Req, kind: Kind, p: &Params, sink: &mut dyn FnMut(&str) -> Flow) -> Result<Stats> {
+    /// (the prefill first). `sink` returns `Flow::Gone` when the client is gone; so does `pause`.
+    pub async fn respond(&self, variant: &str, req: &Req, kind: Kind, p: &Params, pause: &impl Pause, sink: &mut dyn FnMut(&str) -> Flow) -> Result<Stats> {
         let t0 = Instant::now();
         let (prompt, prefill, text_only) = Self::render(variant, req, kind)?;
         let mut ids = self.tok.encode(prompt, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
@@ -258,6 +287,10 @@ impl Slop {
         }
         let mut sampler = Sampler::new(p.temp, p.top_p, p.seed);
         let mut st = State::new();
+        if pause.pause().await == Flow::Gone {
+            stats.disconnected = true;
+            return Ok(stats);
+        }
         let mut logits = self.model.forward(&mut st, &ids, false);
         let mut out: Vec<u32> = Vec::new();
         let mut sent = 0usize;
@@ -296,6 +329,10 @@ impl Slop {
                     }
                 }
             }
+            if pause.pause().await == Flow::Gone {
+                stats.disconnected = true;
+                break;
+            }
             logits = self.model.forward(&mut st, &[next], false);
         }
         stats.tokens = out.len();
@@ -307,23 +344,24 @@ impl Slop {
 impl Slop {
     /// Ask the model for titles of pages related to `req.title`; stops after `n` usable ones.
     /// Lines cut off by the token limit are dropped.
-    pub fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
-        self.list_with("titles", req, n, max_tokens, seed)
+    pub async fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause) -> Result<(Vec<String>, Stats)> {
+        self.list_with("titles", req, n, max_tokens, seed, pause).await
     }
 
     /// Short names of people, places, things and ideas connected to `req.title`.
-    pub fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
-        self.list_with("concepts", req, n, max_tokens, seed)
+    pub async fn concepts(&self, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause) -> Result<(Vec<String>, Stats)> {
+        self.list_with("concepts", req, n, max_tokens, seed, pause).await
     }
 
 
     /// Run a one-item-per-line prompt and keep up to `n` usable items (cleaned as concepts for
     /// variants starting with "concepts", else as titles).
-    pub fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
+    /// Stopped by `pause` (`stats.disconnected`): the items so far.
+    pub async fn list_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64, pause: &impl Pause) -> Result<(Vec<String>, Stats)> {
         let clean = if variant.starts_with("concepts") { crate::titles::clean_concept } else { crate::titles::clean_title };
         let p = Params { max_tokens, min_tokens: 0, temp: 0.8, top_p: 0.95, seed };
         let (mut line, mut out) = (String::new(), Vec::new());
-        let stats = self.respond(variant, req, Kind::Text, &p, &mut |piece| {
+        let stats = self.respond(variant, req, Kind::Text, &p, pause, &mut |piece| {
             for c in piece.chars() {
                 if c == '\n' {
                     if let Some(t) = clean(&line) {
@@ -335,8 +373,8 @@ impl Slop {
                 }
             }
             if out.len() >= n { Flow::Stop } else { Flow::Go }
-        })?;
-        if stats.tokens < max_tokens && out.len() < n {
+        }).await?;
+        if stats.tokens < max_tokens && out.len() < n && !stats.disconnected {
             // Ended on its own: the last line is complete.
             out.extend(clean(&line));
         }

@@ -4,7 +4,7 @@
 
 use crate::jsonslop::{Rng, hash};
 use crate::titles::{SECTIONS, Titles, html_url, image_url, json_url, mentions, path_stem, unslug};
-use crate::slop::{Flow, Kind, Params, Req, Slop, Stats};
+use crate::slop::{Flow, Kind, Params, Pause, Req, Slop, Stats};
 
 /// Words too bland to link or to build URLs from.
 const BLAND: &[&str] = &[
@@ -630,9 +630,10 @@ pub struct PageStats {
 /// A whole v3 page: frame head (sent immediately); the model lists titles of related pages
 /// (the link targets); the model's Markdown article, rendered and woven with links as it
 /// streams; then sidebar/footer with glued-on snippets. `sink` returns false when the client
-/// is gone. Finished paragraphs go into the snippet pool, titles and headings into `titles`.
+/// is gone; `pause` (between tokens) returns `Flow::Gone` when the reader left. Finished
+/// paragraphs go into the snippet pool, titles and headings into `titles`.
 #[allow(clippy::too_many_arguments)]
-pub fn render_page(
+pub async fn render_page(
     slop: &Slop,
     variant: &str,
     req: &Req,
@@ -640,6 +641,7 @@ pub fn render_page(
     titles: &Titles,
     pool: &SnippetPool,
     link_rate: f64,
+    pause: &impl Pause,
     sink: &mut dyn FnMut(&str) -> bool,
 ) -> anyhow::Result<PageStats> {
     let mut rng = Rng::new(hash(&req.path) ^ params.seed.rotate_left(29));
@@ -656,15 +658,26 @@ pub fn render_page(
         ps.article.disconnected = true;
         return Ok(ps);
     }
-    let (mut related, mut ts) = slop.related_titles(req, 12, 400, params.seed ^ 0x7177_1e5)?;
-    if related.is_empty() {
+    let (mut related, mut ts) = slop.related_titles(req, 12, 400, params.seed ^ 0x7177_1e5, pause).await?;
+    if related.is_empty() && !ts.disconnected {
         // Rare (1 in 80 in titlebench): a refusal or an empty list. One more draw.
-        let (r, t2) = slop.related_titles(req, 12, 400, params.seed ^ 0x5eed)?;
+        let (r, t2) = slop.related_titles(req, 12, 400, params.seed ^ 0x5eed, pause).await?;
         related = r;
         ts.tokens += t2.tokens;
         ts.secs += t2.secs;
+        ts.disconnected = t2.disconnected;
     }
-    let (concepts, cs) = slop.concepts(req, 12, 120, params.seed ^ 0xc0_9ce7)?;
+    if ts.disconnected {
+        ps.titles = ts;
+        ps.article.disconnected = true;
+        return Ok(ps);
+    }
+    let (concepts, cs) = slop.concepts(req, 12, 120, params.seed ^ 0xc0_9ce7, pause).await?;
+    if cs.disconnected {
+        ps.concept_stats = cs;
+        ps.article.disconnected = true;
+        return Ok(ps);
+    }
     for c in &concepts {
         titles.add(c, &mut rng);
     }
@@ -679,10 +692,10 @@ pub fn render_page(
     }
     weaver.related = related;
     let mut md = MdRenderer::default();
-    ps.article = slop.respond(variant, req, Kind::Html, params, &mut |piece| {
+    ps.article = slop.respond(variant, req, Kind::Html, params, pause, &mut |piece| {
         let woven = weaver.push(&md.push(piece));
         if woven.is_empty() || sink(&woven) { Flow::Go } else { Flow::Gone }
-    })?;
+    }).await?;
     if !ps.article.disconnected {
         let rest = weaver.push(&md.finish());
         for h in &md.headings {

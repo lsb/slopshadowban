@@ -11,7 +11,7 @@ use anyhow::Result;
 use slopshadowban::htmlslop::{SnippetPool, render_page};
 use slopshadowban::jsonslop::Rng;
 use slopshadowban::model::Model;
-use slopshadowban::slop::{Params, Req, Slop};
+use slopshadowban::slop::{NoPause, Params, Req, Slop, block_on};
 use slopshadowban::titles::{Titles, words_of};
 use std::collections::HashSet;
 
@@ -94,10 +94,10 @@ fn main() -> Result<()> {
                 let req = Req::new("GET", &path, "example.com");
                 let p = Params { max_tokens, min_tokens: max_tokens.min(400), temp: 0.7, top_p: 0.9, seed: rng.next() };
                 let mut html = String::new();
-                let _ps = render_page(&slop, "v3", &req, &p, &titles, &pool, 0.12, &mut |s| {
+                let _ps = block_on(render_page(&slop, "v3", &req, &p, &titles, &pool, 0.12, &NoPause, &mut |s| {
                     html.push_str(s);
                     true
-                })?;
+                }))?;
                 // The page's own <h1> (index pages show a featured title, not their path).
                 let title = html
                     .split_once("<h1>")

@@ -20,7 +20,7 @@ use slopshadowban::imgslop;
 use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
 use slopshadowban::titles::Titles;
-use slopshadowban::slop::{Flow, Kind, Params, Req, Slop};
+use slopshadowban::slop::{Flow, Kind, NoPause, Params, Req, Slop, block_on};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -156,10 +156,10 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
             let p = Params { max_tokens: a.cfg.max_tokens, min_tokens: a.cfg.min_tokens, temp: a.cfg.temp, top_p: a.cfg.top_p, seed: now ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15) };
             let mut send = |s: &str| tx.blocking_send(Ok(Bytes::copy_from_slice(s.as_bytes()))).is_ok();
             if kind == Kind::Html {
-                render_page(&a.slop, &a.cfg.variant, &sreq, &p, &a.titles, &a.pool, a.cfg.link_rate, &mut send)
+                block_on(render_page(&a.slop, &a.cfg.variant, &sreq, &p, &a.titles, &a.pool, a.cfg.link_rate, &NoPause, &mut send))
             } else {
                 let p = Params { min_tokens: 0, ..p };
-                let s = a.slop.respond(&a.cfg.variant, &sreq, kind, &p, &mut |piece| if send(piece) { Flow::Go } else { Flow::Gone })?;
+                let s = block_on(a.slop.respond(&a.cfg.variant, &sreq, kind, &p, &NoPause, &mut |piece| if send(piece) { Flow::Go } else { Flow::Gone }))?;
                 Ok(PageStats { article: s, ..Default::default() })
             }
         })

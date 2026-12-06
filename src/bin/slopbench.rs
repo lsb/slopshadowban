@@ -7,7 +7,7 @@ use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
 use slopshadowban::titles::Titles;
 use slopshadowban::htmlslop::{SnippetPool, render_page};
-use slopshadowban::slop::{Kind, Params, Req, Slop};
+use slopshadowban::slop::{Kind, NoPause, Params, Req, Slop, block_on};
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -121,10 +121,10 @@ fn main() -> Result<()> {
         let (tokens, secs) = match kind {
             Kind::Html => {
                 let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
-                let ps = render_page(&slop, &variant, &req, &p, &titles, &pool, 0.12, &mut |piece| {
+                let ps = block_on(render_page(&slop, &variant, &req, &p, &titles, &pool, 0.12, &NoPause, &mut |piece| {
                     text.push_str(piece);
                     true
-                })?;
+                }))?;
                 title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related.len());
                 (ps.article.tokens, ps.article.secs)
             }

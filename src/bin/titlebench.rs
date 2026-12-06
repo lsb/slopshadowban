@@ -2,7 +2,7 @@
 //! usage: titlebench [--variant titles] [--seeds 8] [--format FILE|SPEC] [PAGE TITLE...]
 use anyhow::Result;
 use slopshadowban::model::Model;
-use slopshadowban::slop::{Req, Slop};
+use slopshadowban::slop::{NoPause, Req, Slop, block_on};
 
 const PAGES: &[&str] = &[
     "Quarterly Financials", "Home", "About", "How to Train Your Sourdough Starter", "Garden Tools", "Wp Login",
@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         let mut counts = Vec::new();
         for seed in 0..seeds {
             let req = Req { title: Some(page.to_string()), ..Req::new("GET", "/", "example.com") };
-            let (t, s) = slop.list_with(&variant, &req, 12, 400, seed)?;
+            let (t, s) = block_on(slop.list_with(&variant, &req, 12, 400, seed, &NoPause))?;
             runs += 1;
             zero += (t.is_empty()) as usize;
             under6 += (t.len() < 6) as usize;

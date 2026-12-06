@@ -11,3 +11,4 @@
 
 #/target
 web/pkg/
+.claude/worktrees/
