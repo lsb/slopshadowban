@@ -1286,3 +1286,25 @@ User: commit the < 100 MiB model so the project works out of the box. 103,778,72
 accepted it); `.gitignore` still excludes the f32 original. READMEs: no download or convert
 step needed to run; how to remake it moved to an optional section. Cost: every clone downloads
 it, and any model change adds ~100 MB to the history.
+
+### 18a. A progress bar for the model download; an image view with chrome
+
+User: (1) is there a loading bar for the model download? (No: one line of text.) (2) put
+chrome around images opened on their own, to go back, and link the chart's legend text.
+- Download: Bootstrap's progress bar (stock classes; `style="width:…"` is how Bootstrap sets a
+  bar) under the "N of 104 MB" line, `aria-valuenow` kept in step. Safari through a 3 MB/s
+  throttling proxy: bar at 26% at "27 of 104 MB".
+- Image view (`imagePage` in shell.js): a dark bar with "← Back" and the path; the chart; its
+  caption + "From <the page it's about>"; an "In this chart" card with each legend entry (line
+  series, scatter groups; bar categories, not the year series) as a link to its page. The
+  names come from the wasm build's new `Engine.chart_info(path)` (`imgslop::Chart::names`),
+  read in the same worker step as the image so both describe the same chart; logo PNGs get
+  the bar only. Back = the browser's Back when one of our pages is before this one in the
+  history (`history.state.depth`, set by `navigate`), else the chart's page (so a direct
+  link to an image still has a way in).
+- Pages: each figure's chart is now a link to its image URL (server and browser), so the view
+  is reachable by clicking a chart; links counted exactly (+1 per figure).
+Safari: page → click its chart → `/images/tide-pools.png`, tab "Chart: Tide Pools", caption
+"Figure 22. Rainfall, 1982–1991. … From Tide Pools.", 4 legend links (Reef Experience,
+Barrens Journey, Kelp Grove, Echo Pools) → a legend link opens "Underwater Expeditions"… →
+browser Back → the chart → the view's Back → the article. 30 tests, `apitest.mjs` ALL OK.

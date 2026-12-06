@@ -124,6 +124,26 @@ impl Engine {
         self.site.procedural(Kind::of(&req.path, "text/html"), &req).map(|(b, _)| b.to_vec())
     }
 
+    /// What the chart at an image `path` shows, for the browser's image view: JSON
+    /// `{title, caption, page, names: [{name, url}]}` (`page`: the page the chart is about;
+    /// `names`: legend entries or bar categories, each with its page), or undefined for paths
+    /// that aren't charts (the logo). Call it together with `procedural` for the same path: both
+    /// read the same titles, so they describe the same chart.
+    pub fn chart_info(&self, path: &str, host: &str) -> Option<String> {
+        let req = Req::new("GET", path, host);
+        let kind = Kind::of(&req.path, "text/html");
+        // Site::procedural's rule: PNGs named like the logo are the logo; other images are charts.
+        let stem = slopshadowban::titles::path_stem(&req.path);
+        let logo = kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon"));
+        if !matches!(kind, Kind::Png | Kind::Svg) || logo {
+            return None;
+        }
+        let c = slopshadowban::imgslop::chart(&self.site.words, &self.site.titles, &req.host, &req.path);
+        let url = slopshadowban::titles::html_url;
+        let names: Vec<_> = c.names().iter().map(|n| serde_json::json!({ "name": n, "url": url(n) })).collect();
+        Some(serde_json::json!({ "title": c.title, "caption": c.caption, "page": url(&c.title), "names": names }).to_string())
+    }
+
     /// Write the response for `path` with the model (a page, or other text), passing pieces of
     /// it to `on_chunk(string)` as they are ready. Resolves to a JSON summary; a newer
     /// `generate` or `cancel` stops this one at its next token (`"stopped": true`).

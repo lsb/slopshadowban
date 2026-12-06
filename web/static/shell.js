@@ -45,8 +45,20 @@ function toPath(urlPath) {
   return urlPath.startsWith(BASE) ? "/" + urlPath.slice(BASE.length) : urlPath;
 }
 
-function say(text) {
-  status.textContent = text;
+/** Show `text` in the status box (hidden when empty), with a progress bar when `done` (0..1). */
+function say(text, done) {
+  status.replaceChildren(text);
+  if (done !== undefined) {
+    const pct = Math.round(done * 100);
+    const bar = document.createElement("div");
+    bar.className = "progress mt-2";
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-valuenow", pct);
+    bar.setAttribute("aria-valuemin", 0);
+    bar.setAttribute("aria-valuemax", 100);
+    bar.innerHTML = `<div class="progress-bar progress-bar-striped progress-bar-animated" style="width:${pct}%"></div>`;
+    status.append(bar);
+  }
   status.hidden = !text;
 }
 
@@ -56,7 +68,7 @@ worker.onerror = (e) => {
 };
 worker.onmessage = ({ data }) => {
   if (data.type === "progress") {
-    if (!failed) say(`Downloading the language model: ${(data.loaded / 1e6).toFixed(0)} of ${(data.total / 1e6).toFixed(0)} MB (once; it is cached for next time)`);
+    if (!failed) say(`Downloading the language model: ${(data.loaded / 1e6).toFixed(0)} of ${(data.total / 1e6).toFixed(0)} MB (once; it is cached for next time)`, data.loaded / data.total);
   } else if (data.type === "ready") {
     css.then((t) => {
       cssText = t;
@@ -116,13 +128,37 @@ const textPage = (path) =>
   `<main class="container-xl py-4"><h1 class="h6 font-monospace text-body-secondary text-break mb-3">${esc(path)}</h1>` +
   `<pre class="bg-body border rounded-3 shadow-sm p-4 text-break" style="white-space:pre-wrap">`;
 
+/** The image view: `info` from the worker (title, caption, page, names) for charts. */
+function imagePage(path, info) {
+  const back = info?.page ?? "/";
+  let html = `<!doctype html><title>${esc(info ? `Chart: ${info.title}` : path)}</title><body class="bg-body-tertiary">` +
+    `<nav class="navbar bg-dark shadow-sm" data-bs-theme="dark"><div class="container-xl gap-3 flex-nowrap">` +
+    `<a class="btn btn-sm btn-outline-light text-nowrap" href="${back}" data-back>&larr; Back</a>` +
+    `<span class="navbar-text font-monospace small text-truncate">${esc(path)}</span></div></nav>` +
+    `<main class="container-xl py-4"><figure class="figure d-block text-center mb-4">` +
+    `<img alt="${esc(info ? `Chart: ${info.title}` : path)}" class="figure-img img-fluid rounded border shadow-sm bg-body">`;
+  if (info) {
+    html += `<figcaption class="figure-caption">${esc(info.caption)} From <a href="${info.page}">${esc(info.title)}</a>.</figcaption>`;
+  }
+  html += `</figure>`;
+  if (info?.names.length) {
+    html += `<section class="card shadow-sm col-lg-8 mx-auto"><h2 class="card-header h6 text-uppercase py-3">In this chart</h2>` +
+      `<div class="card-body"><ul class="list-inline mb-0">` +
+      info.names.map((n) => `<li class="list-inline-item mb-2"><a class="btn btn-sm btn-outline-primary rounded-pill" href="${n.url}">${esc(n.name)}</a></li>`).join("") +
+      `</ul></div></section>`;
+  }
+  return html + `</main>`;
+}
+
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Follow a link to `path` (+ `hash`): a new history entry, unless it is the page shown. */
 function navigate(path, hash) {
   const url = toUrl(path) + hash;
-  if (toPath(location.pathname) === path) history.replaceState(null, "", url);
-  else history.pushState(null, "", url);
+  // `depth`: how many of our pages lie before this one in the history (Back on the image view).
+  const depth = history.state?.depth ?? 0;
+  if (toPath(location.pathname) === path) history.replaceState({ depth }, "", url);
+  else history.pushState({ depth: depth + 1 }, "", url);
   show(path);
 }
 
@@ -146,12 +182,13 @@ function show(path) {
         const linked = esc(text).replace(/&quot;(\/[A-Za-z0-9\/_.-]*)&quot;/g, (_, p) => `&quot;<a href="${p}">${p}</a>&quot;`);
         doc.write(`${textPage(path)}${linked}</pre>`);
       } else {
-        // An image: the chart on its own, as a browser shows an image URL.
-        doc.write(`<!doctype html><title>${esc(path)}</title><body class="d-grid align-items-center justify-content-center min-vh-100 bg-dark"><img alt="${esc(path)}" class="img-fluid">`);
+        // An image on its own: a bar with Back, the chart, what it's from, and its legend
+        // entries as links (they are the page's concepts: pages of their own).
+        doc.write(imagePage(path, m.info));
         viewerUrl = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
         doc.querySelector("img").src = viewerUrl;
       }
-      document.title = path;
+      document.title = doc.title || path;
       doc.close();
     } else if (m.type === "start") {
       kind = m.contentType;
@@ -190,6 +227,12 @@ function watch(doc) {
     const a = e.target.closest?.("a[href]");
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     if (a.target && a.target !== "_self") return;
+    if (a.hasAttribute("data-back") && history.state?.depth > 0) {
+      // Back within the site; arrived here directly (no page of ours before): the link's page.
+      e.preventDefault();
+      history.back();
+      return;
+    }
     const url = new URL(a.getAttribute("href"), location.href);
     if (url.origin !== location.origin || (url.pathname === location.pathname && url.hash)) return;
     e.preventDefault();

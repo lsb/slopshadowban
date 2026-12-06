@@ -654,18 +654,18 @@ pub fn frame_tail(weaver: &mut LinkWeaver, rng: &mut Rng, host: &str) -> String 
     }
     for (n, (t, link)) in figs.into_iter().enumerate() {
         let src = image_url(&t, rng.chance(0.3));
+        weaver.links += 1 + link.is_some() as usize; // the chart opens the image; a concept's caption links its page
         let caption = match link {
             Some(u) => format!("<a href=\"{u}\">{}</a>", esc(&t)),
             None => esc(&t),
         };
         out.push_str(&format!(
-            "<figure class=\"figure d-block my-4\">\n<img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\" class=\"figure-img img-fluid rounded border\">\n<figcaption class=\"figure-caption\">Figure {}. {caption}</figcaption>\n</figure>\n",
+            "<figure class=\"figure d-block my-4\">\n<a href=\"{src}\"><img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\" class=\"figure-img img-fluid rounded border\"></a>\n<figcaption class=\"figure-caption\">Figure {}. {caption}</figcaption>\n</figure>\n",
             esc(&t),
             crate::imgslop::W,
             crate::imgslop::H,
             n + 1
         ));
-        weaver.links += 1;
     }
     out.push_str("</article>\n</main>\n<footer class=\"bg-dark text-body-secondary pt-5 pb-4 mt-4\" data-bs-theme=\"dark\">\n<div class=\"container-xl\">\n<div class=\"row g-4\">\n");
     for heading in ["Explore", "Resources", "Community", "Data"] {

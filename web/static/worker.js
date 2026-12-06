@@ -7,7 +7,8 @@
 //               generation would stop it anyway; JSON and images wouldn't)
 //          image: answer only with a procedural image, never with the model
 // out: {type: "progress", loaded, total} | {type: "ready", ms} | {type: "error", id?, message}
-//      {type: "body", id, contentType, bytes}            procedural (JSON, chart, icon)
+//      {type: "body", id, contentType, bytes, info?}     procedural (JSON, chart, icon); info:
+//                                                         a navigated chart's title, caption, legend
 //      {type: "start", id, contentType} {type: "chunk", id, text}... {type: "done", id, stats}
 
 import init, { Engine, ModelBytes } from "./pkg/slopweb.js";
@@ -87,9 +88,12 @@ async function load() {
 async function get({ id, path, host, seed, nav, image }) {
   if (nav) engine.cancel();
   const contentType = Engine.content_type(path);
+  // For an image shown on its own: what the chart shows (title, caption, legend), read in the
+  // same step as the image so both describe the same chart.
+  const info = nav ? engine.chart_info(path, host) : undefined;
   const body = engine.procedural(path, host);
   if (body) {
-    postMessage({ type: "body", id, contentType, bytes: body.buffer }, [body.buffer]);
+    postMessage({ type: "body", id, contentType, bytes: body.buffer, info: info && JSON.parse(info) }, [body.buffer]);
     return;
   }
   if (image) throw new Error(`${path}: not an image`);

@@ -188,6 +188,19 @@ pub enum Body {
     Bars { cats: Vec<String>, series: Vec<(String, Vec<f64>)> },
 }
 
+impl Chart {
+    /// The names a reader sees in the chart that could be pages of their own: line series and
+    /// scatter groups (the legend), bar categories (bar series are years). Usually this page's
+    /// concepts (see `chart`).
+    pub fn names(&self) -> Vec<String> {
+        match &self.body {
+            Body::Lines { series, .. } => series.iter().map(|(n, _)| n.clone()).collect(),
+            Body::Scatter { groups, .. } => groups.iter().map(|(n, _)| n.clone()).collect(),
+            Body::Bars { cats, .. } => cats.clone(),
+        }
+    }
+}
+
 fn unif(rng: &mut Rng) -> f64 {
     ((rng.next() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
 }
