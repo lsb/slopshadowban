@@ -25,8 +25,8 @@ assert.equal(Engine.content_type("/a/b.json"), "application/json");
 const fnv = (bytes) => bytes.reduce((h, b) => BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n), 0xcbf29ce484222325n);
 // With and without a referring page (the page a link was followed from).
 const from = "/garden/tide-pools.html";
-assert.equal(fnv(e.procedural("/data/weather/stations.json", host, undefined)), 0x446c831a142c8027n);
-assert.equal(fnv(e.procedural("/data/weather/stations.json", host, from)), 0xc2a8f79946e0c231n);
+assert.equal(fnv(e.procedural("/data/weather/stations.json", host, undefined)), 0x7d5fd017ce55f48dn);
+assert.equal(fnv(e.procedural("/data/weather/stations.json", host, from)), 0x5cb66ba42c9f68b2n);
 assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host, undefined)), 0xb12dd512954e2f46n);
 assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host, from)), 0xce13ecf202c4b629n);
 console.log("procedural ok");

@@ -84,7 +84,7 @@ fn the_cast() {
     let failing: Vec<_> = c.iter().filter(|t| !slop.topic_passes(t)).collect();
     assert!(failing.is_empty(), "fail the topic gate: {failing:?}");
     let mut rng = Rng::new(1);
-    assert_eq!(cast_about("croissant", &mut rng), Some("The Story of the Croissant"));
+    assert_eq!(cast_about("pistachio", &mut rng), Some("Pistachio Ice Cream"));
     assert_eq!(cast_about("zebra", &mut rng), None);
 }
 
