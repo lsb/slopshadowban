@@ -1,9 +1,10 @@
 //! HTML slop: the server frames the page; the model writes the prose; a streaming "link
 //! weaver" turns words of that prose into links to more slop (HTML pages and JSON files), and
-//! the server closes the page with link lists.
+//! the server closes the page with link lists. A page is made from its request alone (path,
+//! host, referer) and the model: nothing from earlier pages is kept or used.
 
 use crate::jsonslop::{Rng, hash};
-use crate::titles::{SECTIONS, Titles, html_url, image_url, json_url, mentions, path_stem, unslug};
+use crate::titles::{SECTIONS, cast_about, cast_pick, for_path, html_url, image_url, json_url, mentions, page_title, unslug};
 use crate::slop::{Item, Kind, Params, Pause, Req, Slop, Stats};
 use web_time::Instant; // std::time::Instant panics in the browser
 
@@ -19,11 +20,6 @@ fn linkable(w: &str) -> bool {
     w.len() >= 5 && !BLAND.contains(&w.to_ascii_lowercase().as_str())
 }
 
-/// Page title from the URL path: last segment, extension dropped, words title-cased.
-pub fn title_from_path(path: &str) -> String {
-    crate::probes::probe_title(path).map_or_else(|| unslug(path_stem(path)), String::from)
-}
-
 /// Escape text for HTML content and attribute values.
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
@@ -36,19 +32,20 @@ pub fn esc(s: &str) -> String {
     o
 }
 
-/// Streaming link weaver over HTML (the rendered article and glued-on snippets): wraps some
-/// words outside tags and existing links in links to related pages and JSON.
-pub struct LinkWeaver<'a> {
+/// Streaming link weaver over HTML (the rendered article): wraps some words outside tags and
+/// existing links in links to related pages and JSON.
+pub struct LinkWeaver {
     rng: Rng,
-    /// Site-wide titles (everything the model has named so far).
-    titles: &'a Titles,
     /// Titles of pages related to this one (written by the model for this page).
     pub related: Vec<String>,
     /// Short names of things this page mentions (written by the model for this page): the
     /// Wikipedia-style links that move between topics.
     pub concepts: Vec<String>,
-    /// This page's title: the link target of last resort.
+    /// This page's title.
     title: String,
+    /// The title of the page this one was reached from (the referer, after the topic gate):
+    /// some list links lead back to it.
+    pub context: Option<String>,
     rate: f64,
     json_share: f64,
     in_tag: bool,
@@ -75,14 +72,14 @@ pub fn concept(w: &str, sentence_start: bool) -> Option<String> {
     proper.then(|| w.to_string())
 }
 
-impl<'a> LinkWeaver<'a> {
-    pub fn new(titles: &'a Titles, host: &str, path: &str, rate: f64) -> Self {
+impl LinkWeaver {
+    pub fn new(host: &str, path: &str, rate: f64) -> Self {
         LinkWeaver {
             rng: Rng::new(hash(host).rotate_left(7) ^ hash(path)),
-            titles,
             related: Vec::new(),
             concepts: Vec::new(),
-            title: titles.for_path(path),
+            title: page_title(host, path),
+            context: None,
             rate,
             json_share: 0.25,
             in_tag: false,
@@ -97,8 +94,9 @@ impl<'a> LinkWeaver<'a> {
         }
     }
 
-    /// A link-list target: a related title (60%), a concept of this page (30%), or anything
-    /// the site has named (10%), falling back in that order when a source is empty.
+    /// A link-list target: a related title (60%), a concept of this page (30%), the referring
+    /// page (3%), or a title of the rotating cast (7%; `titles::cast`), falling back to the
+    /// cast when a source is empty.
     pub fn topical(&mut self) -> String {
         let r = self.rng.range(0, 99);
         if r < 60 && !self.related.is_empty() {
@@ -107,17 +105,14 @@ impl<'a> LinkWeaver<'a> {
         if r < 90 && !self.concepts.is_empty() {
             return self.rng.pick(&self.concepts).clone();
         }
-        if let Some(t) = self.titles.pick(&mut self.rng) {
-            return t;
+        if let Some(t) = self.context.as_ref().filter(|_| (90..93).contains(&r)) {
+            return t.clone();
         }
-        if !self.related.is_empty() {
-            return self.rng.pick(&self.related).clone();
-        }
-        self.title.clone()
+        cast_pick(&mut self.rng).to_string()
     }
 
     /// Link target for the word `w`: (url, title of the target page). Prefers a concept of this
-    /// page that contains the word, then a related title, then any site title that does.
+    /// page that contains the word, then a related title, then a title of the cast that does.
     pub fn url_for(&mut self, w: &str, json: bool) -> (String, String) {
         let mut hits: Vec<&String> = self.concepts.iter().filter(|t| mentions(t, w)).collect();
         if hits.is_empty() {
@@ -125,8 +120,8 @@ impl<'a> LinkWeaver<'a> {
         }
         let t = if !hits.is_empty() {
             hits[self.rng.below(hits.len())].clone()
-        } else if let Some(t) = self.titles.about(w, &mut self.rng) {
-            t
+        } else if let Some(t) = cast_about(w, &mut self.rng) {
+            t.to_string()
         } else {
             self.topical()
         };
@@ -236,7 +231,6 @@ enum Line {
 
 /// Streaming Markdown → HTML for the subset chat models write: `#`/`##`/`###` headings,
 /// paragraphs, `-`/`*`/`1.` list items, ``` fences, **bold**. All text is HTML-escaped.
-/// Also collects finished paragraphs (plain text) for the snippet pool.
 pub struct MdRenderer {
     block: Block,
     line: Line,
@@ -244,8 +238,6 @@ pub struct MdRenderer {
     star: bool,
     bold: bool,
     seen_block: bool,
-    para_text: String,
-    pub paragraphs: Vec<String>,
     /// Inside a heading, still skipping leading '#'s and spaces (v3 pages had
     /// `<h2>## X</h2>`, so the model sometimes repeats the marker).
     head_lead: bool,
@@ -262,8 +254,6 @@ impl Default for MdRenderer {
             star: false,
             bold: false,
             seen_block: false,
-            para_text: String::new(),
-            paragraphs: Vec::new(),
             head_lead: false,
             head_text: String::new(),
             headings: Vec::new(),
@@ -274,13 +264,7 @@ impl Default for MdRenderer {
 impl MdRenderer {
     fn close_block(&mut self, out: &mut String) {
         match self.block {
-            Block::Para => {
-                out.push_str("</p>\n");
-                let p = std::mem::take(&mut self.para_text);
-                if p.len() >= 200 {
-                    self.paragraphs.push(p.trim().to_string());
-                }
-            }
+            Block::Para => out.push_str("</p>\n"),
             Block::List(false) => out.push_str("</ul>\n"),
             Block::List(true) => out.push_str("</ol>\n"),
             Block::Pre => out.push_str("</code></pre>\n"),
@@ -302,7 +286,6 @@ impl MdRenderer {
             self.block = b;
         } else if b == Block::Para {
             out.push(' '); // a soft line break inside a paragraph
-            self.para_text.push(' ');
         }
     }
 
@@ -397,9 +380,6 @@ impl MdRenderer {
             self.star = false; // a lone '*' (emphasis): drop it
         }
         escape(c, out);
-        if self.line == Line::Text {
-            self.para_text.push(c);
-        }
     }
 
     fn end_line(&mut self, out: &mut String) {
@@ -447,44 +427,6 @@ impl MdRenderer {
         }
         self.close_block(&mut out);
         out
-    }
-}
-
-/// Paragraphs of text to glue into pages (harvested from earlier generations; grows at runtime).
-pub struct SnippetPool {
-    inner: std::sync::Mutex<Vec<String>>,
-    cap: usize,
-}
-
-impl SnippetPool {
-    pub fn builtin(cap: usize) -> Self {
-        let v: Vec<String> =
-            include_str!("../assets/snippets.txt").split("\n\n").map(str::trim).filter(|s| s.len() >= 200).map(str::to_string).collect();
-        SnippetPool { inner: std::sync::Mutex::new(v), cap }
-    }
-
-    pub fn add(&self, ps: &[String], rng: &mut Rng) {
-        let mut v = self.inner.lock().unwrap();
-        for p in ps {
-            if v.len() < self.cap {
-                v.push(p.clone());
-            } else {
-                let i = rng.below(v.len());
-                v[i] = p.clone();
-            }
-        }
-    }
-
-    pub fn sample(&self, n: usize, rng: &mut Rng) -> Vec<String> {
-        let v = self.inner.lock().unwrap();
-        if v.is_empty() {
-            return Vec::new();
-        }
-        (0..n).map(|_| v[rng.below(v.len())].clone()).collect()
-    }
-
-    pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().len()
     }
 }
 
@@ -552,31 +494,11 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
 <a class=\"navbar-brand fw-semibold d-flex align-items-center gap-2\" href=\"/\" title=\"Home page\"><img src=\"/apple-touch-icon.png\" alt=\"\" width=\"32\" height=\"32\" loading=\"lazy\" class=\"rounded\">{host}</a>\n\
 <nav class=\"col-12 col-lg-auto overflow-x-auto\" aria-label=\"Site\"><ul class=\"navbar-nav text-nowrap\">\n"
     );
-    // Site-wide navigation, sent before this page's own titles exist: short names the site
-    // already has (concepts), or the site sections on a fresh site.
-    let mut nav = Vec::new();
-    let mut nav_rng = Rng::new(hash(path) ^ 0x6e61_76);
-    for _ in 0..40 {
-        if nav.len() == 7 {
-            break;
-        }
-        match weaver.titles.pick(&mut nav_rng) {
-            Some(t) if t.split_whitespace().count() <= 3 && !nav.contains(&t) => nav.push(t),
-            Some(_) => {}
-            None => break,
-        }
-    }
-    let item = |url: &str, label: &str| format!("<li class=\"nav-item\"><a class=\"nav-link\" href=\"{url}\"{}>{label}</a></li>\n", tip(url, label));
-    if nav.len() < 7 {
-        for sec in SECTIONS.iter().take(7) {
-            out.push_str(&item(&format!("/{sec}/"), &unslug(sec)));
-            weaver.links += 1;
-        }
-    } else {
-        for t in &nav {
-            out.push_str(&item(&html_url(t), &esc(t)));
-            weaver.links += 1;
-        }
+    // Site-wide navigation, sent before this page's own titles exist: the site's sections.
+    for sec in SECTIONS.iter().take(7) {
+        let (url, label) = (format!("/{sec}/"), unslug(sec));
+        out.push_str(&format!("<li class=\"nav-item\"><a class=\"nav-link\" href=\"{url}\"{}>{label}</a></li>\n", tip(&url, &label)));
+        weaver.links += 1;
     }
     out.push_str(
         "</ul></nav>\n</div>\n</header>\n<main class=\"container-xl py-4\">\n<nav aria-label=\"breadcrumb\"><ol class=\"breadcrumb\">\n<li class=\"breadcrumb-item\"><a href=\"/\" title=\"Home page\">Home</a></li>\n",
@@ -587,7 +509,7 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
         acc.push('/');
         acc.push_str(s);
         if i + 1 < segs.len() {
-            let label = esc(&title_from_path(&format!("/{s}")));
+            let label = esc(&for_path(&format!("/{s}")));
             out.push_str(&format!("<li class=\"breadcrumb-item\"><a href=\"{acc}/\"{}>{label}</a></li>\n", tip(&format!("{acc}/"), &label)));
             weaver.links += 1;
         }
@@ -644,8 +566,8 @@ pub fn concept_item(concept: &str) -> String {
     )
 }
 
-/// The rest of the sidebar once titles and concepts exist: datasets, snippets.
-pub fn frame_side_end(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng) -> String {
+/// The rest of the sidebar once titles and concepts exist: datasets.
+pub fn frame_side_end(weaver: &mut LinkWeaver) -> String {
     let mut out = String::from("</ul>\n</div>\n</section>\n");
     card(&mut out, "Datasets");
     out.push_str("<div class=\"list-group list-group-flush\">\n");
@@ -654,17 +576,6 @@ pub fn frame_side_end(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng
             "<a class=\"list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2\" href=\"{url}\"{}>{label} {JSON_BADGE}</a>\n",
             tip(&url, &label)
         ));
-    }
-    out.push_str("</div>\n</section>\n");
-    card(&mut out, "From around the site");
-    out.push_str("<div class=\"card-body\">\n");
-    for s in pool.sample(3, rng) {
-        let mut html = String::from("<p class=\"small text-body-secondary\">");
-        for c in s.chars() {
-            escape(c, &mut html);
-        }
-        html.push_str("</p>\n");
-        out.push_str(&weaver.push(&html));
     }
     out.push_str("</div>\n</section>\n</aside>\n<div class=\"slop-rest\">\n");
     out
@@ -751,29 +662,16 @@ const RELATED_TITLES: usize = 6;
 /// paused meanwhile, its generation kept, so its text is as if never paused); the rest of the
 /// article, rendered and woven with links as it streams; figures; footer. Nothing already shown
 /// moves (the sidebar floats right after the opening; step 18). `sink` returns false when the
-/// client is gone; `pause` (between tokens) returns `Flow::Gone` when the reader left. Finished
-/// paragraphs go into the snippet pool, titles and headings into `titles`.
-#[allow(clippy::too_many_arguments)]
-pub async fn render_page(
-    slop: &Slop,
-    variant: &str,
-    req: &Req,
-    params: &Params,
-    titles: &Titles,
-    pool: &SnippetPool,
-    link_rate: f64,
-    pause: &impl Pause,
-    sink: &mut dyn FnMut(&str) -> bool,
-) -> anyhow::Result<PageStats> {
+/// client is gone; `pause` (between tokens) returns `Flow::Gone` when the reader left. The page
+/// depends only on `req` (its referer must have passed the topic gate: `Site::admit`), the
+/// model and `params` (the seed); nothing is kept for later requests.
+pub async fn render_page(slop: &Slop, variant: &str, req: &Req, params: &Params, link_rate: f64, pause: &impl Pause, sink: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<PageStats> {
     let mut rng = Rng::new(hash(&req.path) ^ params.seed.rotate_left(29));
-    // Index pages (`/`, `/learn/`) are Wikipedia-style "featured article" pages: any title the
-    // site knows. Titled "Home"/"Learn", the model wrote about houses and about learning, and
-    // random walks drained into them (5 of 9 walks went through "Home"; step 11).
-    let featured = if req.path.ends_with('/') && crate::probes::probe_title(&req.path).is_none() { titles.pick(&mut rng) } else { None };
-    let title = featured.unwrap_or_else(|| titles.for_path(&req.path));
+    // Index pages (`/`, `/learn/`) are Wikipedia-style "featured article" pages (`page_title`).
+    let title = page_title(&req.host, &req.path);
     let req = &Req { title: Some(title.clone()), ..req.clone() };
-    let mut weaver = LinkWeaver::new(titles, &req.host, &req.path, link_rate);
-    weaver.title = title.clone(); // a featured index page is about its featured title
+    let mut weaver = LinkWeaver::new(&req.host, &req.path, link_rate);
+    weaver.context = req.referer.as_deref().map(|r| page_title(&req.host, r));
     let mut ps = PageStats::default();
     let gone = |ps: &mut PageStats| {
         ps.article.disconnected = true;
@@ -782,7 +680,7 @@ pub async fn render_page(
     if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
         return gone(&mut ps);
     }
-    // The article's opening, woven with the links the site already has.
+    // The article's opening, woven with links before this page's own titles exist (the cast).
     let mut article = slop.start(variant, req, Kind::Html, params)?;
     let mut md = MdRenderer::default();
     let mut ended = false;
@@ -813,7 +711,7 @@ pub async fn render_page(
         return gone(&mut ps);
     }
     // Each item passes the topic gate (`Slop::topic_passes`) before it is shown or kept: a
-    // failing one never becomes a link, a stored title or a chart series.
+    // failing one never becomes a link or a chart.
     let (mut dropped, mut gate_secs) = (Vec::new(), 0.0f64);
     let mut gate = |t: &str, html: String, streamed: &mut usize, sink: &mut dyn FnMut(&str) -> bool| {
         let t0 = Instant::now();
@@ -852,18 +750,11 @@ pub async fn render_page(
     if ps.concept_stats.disconnected {
         return gone(&mut ps);
     }
-    for c in &concepts {
-        titles.add(c, &mut rng);
-    }
-    titles.set_subject(&title, &concepts);
     ps.concepts = concepts.clone();
     weaver.concepts = concepts;
     ps.related = related.clone();
-    for t in &related {
-        titles.add(t, &mut rng);
-    }
     weaver.related = related;
-    if !sink(&frame_side_end(&mut weaver, pool, &mut rng)) {
+    if !sink(&frame_side_end(&mut weaver)) {
         return gone(&mut ps);
     }
     // The rest of the article, from where it paused.
@@ -888,13 +779,11 @@ pub async fn render_page(
                     ps.dropped.push(t);
                     continue;
                 }
-                titles.add(&t, &mut rng);
                 weaver.related.push(t);
             }
         }
         let tail = frame_tail(&mut weaver, &mut rng, &req.host);
         ps.article.disconnected = !sink(&rest) || !sink(&tail);
-        pool.add(&md.paragraphs, &mut rng);
     }
     ps.links = weaver.links;
     ps.concept_links = weaver.concept_links;

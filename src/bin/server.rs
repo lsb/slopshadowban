@@ -2,11 +2,12 @@
 //! thinks the response body should be, streamed token by token; requests about heavy topics
 //! (the topic gate, `topic`) get a 302 to `site::REDIRECT_TO`.
 //!
-//! HTML: server-built page frame + the model's Markdown article (streamed, links woven in) +
-//! glued-on snippets. JSON and images (charts, the favicon): procedural, from code. Other
-//! types: the model, plain prompt. One path is a real file: the pages' stylesheet
-//! (`htmlslop::STYLESHEET`, stock Bootstrap, cached forever). What each request gets is `site::Site`, shared with the
-//! browser build (web/); this file is the HTTP side: headers, streaming, concurrency, logs.
+//! HTML: server-built page frame + the model's Markdown article (streamed, links woven in).
+//! JSON and images (charts, the favicon): procedural, from code. Other types: the model, plain
+//! prompt. One path is a real file: the pages' stylesheet (`htmlslop::STYLESHEET`, stock
+//! Bootstrap, cached forever). What each request gets is `site::Site`, shared with the browser
+//! build (web/), and depends only on that request (method, path, Host, and the Referer when it
+//! is a page of this host); this file is the HTTP side: headers, streaming, concurrency, logs.
 //!
 //! usage: server [--listen 127.0.0.1:8080] [--model DIR] [--format SPEC|FILE.safetensors]
 //!               [--variant v3] [--threads 4] [--max-tokens 1024] [--min-tokens 400]
@@ -75,7 +76,10 @@ async fn main() -> Result<()> {
     let cfg = Config { max_tokens, min_tokens, temp, top_p, variant, ..Config::default() };
     let t0 = Instant::now();
     let site = Site::new(Slop::new(model, tok)?, cfg);
-    site.slop.topic_ok(""); // the topic gate's prompt, once, before the first request
+    // Built once, before the first request, so no request is slower for being the first: the
+    // topic gate's prompt, and the charts' font and blue-noise tile.
+    site.slop.topic_ok("");
+    site.procedural(Kind::Png, &Req::new("GET", "/images/warm-up.png", "example.com"));
     eprintln!("topic gate ready in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
     let app = Arc::new(App { site, slots: Semaphore::new(max_concurrent), next_id: AtomicU64::new(1) });
     let router = Router::new().fallback(handle).with_state(app);
@@ -93,8 +97,13 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     let host = parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     // Only the path (not `uri.to_string()`: absolute-form requests carry scheme and host),
     // reduced to known-good characters like the host and method.
-    let sreq = Req::new(parts.method.as_str(), parts.uri.path(), host);
-    let uri = sreq.path.clone();
+    // The Referer, if it is a page of this host: only its path, reduced the same way.
+    let referer = parts.headers.get(header::REFERER).and_then(|v| v.to_str().ok());
+    let sreq = Req::new(parts.method.as_str(), parts.uri.path(), host).with_referer_header(referer);
+    let uri = match &sreq.referer {
+        Some(r) => format!("{} (from {r})", sreq.path),
+        None => sreq.path.clone(),
+    };
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.content_type()));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -110,20 +119,27 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         return resp;
     }
     // The topic gate: a request for a page (or JSON, chart…) about a heavy topic is sent to a
-    // fixed light page before anything is generated (`Site::redirect`). The check runs the
-    // model (~40 ms; the first one also its prompt, ~0.6 s), so off the async threads.
+    // fixed light page before anything is generated, and a referer about one is dropped
+    // (`Site::admit`). Each check runs the model (~40 ms), so off the async threads.
     let gate = {
         let (app, kind, sreq) = (app.clone(), kind, sreq.clone());
-        tokio::task::spawn_blocking(move || app.site.redirect(kind, &sreq)).await
+        tokio::task::spawn_blocking(move || app.site.admit(kind, &sreq)).await
     };
-    if let Ok(Some(to)) = gate {
-        eprintln!("#{id} {peer} {} {uri} -> 302 {to} (topic) in {:.1} ms", sreq.method, t0.elapsed().as_secs_f64() * 1e3);
-        let mut resp = Response::new(Body::empty());
-        *resp.status_mut() = StatusCode::FOUND;
-        resp_headers.insert(header::LOCATION, HeaderValue::from_static(to));
-        resp_headers.remove(header::CONTENT_TYPE);
-        *resp.headers_mut() = resp_headers;
-        return resp;
+    // A panicked check counts as a failed one.
+    let sreq = match gate.unwrap_or(Err(slopshadowban::site::REDIRECT_TO)) {
+        Ok(admitted) => admitted,
+        Err(to) => {
+            eprintln!("#{id} {peer} {} {uri} -> 302 {to} (topic) in {:.1} ms", sreq.method, t0.elapsed().as_secs_f64() * 1e3);
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::FOUND;
+            resp_headers.insert(header::LOCATION, HeaderValue::from_static(to));
+            resp_headers.remove(header::CONTENT_TYPE);
+            *resp.headers_mut() = resp_headers;
+            return resp;
+        }
+    };
+    if sreq.referer.is_none() && uri.contains(" (from ") {
+        eprintln!("#{id} {peer} {} {uri}: referer dropped (topic)", sreq.method);
     }
     if let Some((body, what)) = app.site.procedural(kind, &sreq) {
         eprintln!("#{id} {peer} {} {uri} -> {} {what}: {} bytes in {:.2} ms", sreq.method, kind.name(), body.len(), t0.elapsed().as_secs_f64() * 1e3);
@@ -139,8 +155,10 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         let app3 = app2.clone();
         let method = sreq.method.clone();
         let res = tokio::task::spawn_blocking(move || -> Result<PageStats> {
+            // Fresh randomness per request (the clock, hashed with a random key), not derived
+            // from anything earlier requests did.
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-            let seed = now ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let seed = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), now);
             let mut send = |s: &str| tx.blocking_send(Ok(Bytes::copy_from_slice(s.as_bytes()))).is_ok();
             block_on(app3.site.generate(kind, &sreq, seed, &NoPause, &mut send))
         })
@@ -148,8 +166,8 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         drop(permit);
         match res {
             Ok(Ok(PageStats { article: s, titles: ts, related, links, concepts, concept_stats: cs, .. })) => eprintln!(
-                "#{id} {peer} {method} {uri} -> {}: {} titles ({} tok, {:.2}s), {} concepts ({} tok, {:.2}s), article prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links, pool {}, site titles {}{}",
-                kind.name(), related.len(), ts.tokens, ts.secs, concepts.len(), cs.tokens, cs.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.site.pool.len(), app2.site.titles.len(),
+                "#{id} {peer} {method} {uri} -> {}: {} titles ({} tok, {:.2}s), {} concepts ({} tok, {:.2}s), article prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links{}",
+                kind.name(), related.len(), ts.tokens, ts.secs, concepts.len(), cs.tokens, cs.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64,
                 if s.disconnected { ", client disconnected" } else { "" }
             ),
             Ok(Err(e)) => eprintln!("#{id} {peer} {method} {uri}: error {e}"),
@@ -175,8 +193,36 @@ mod tests {
     }
 
     async fn get(app: &Arc<App>, path: &str) -> Response {
-        let req = Request::builder().uri(path).header(header::HOST, "example.com").body(Body::empty()).unwrap();
-        handle(AxState(app.clone()), ConnectInfo("127.0.0.1:1".parse().unwrap()), req).await
+        get_from(app, path, None).await
+    }
+
+    async fn get_from(app: &Arc<App>, path: &str, referer: Option<&str>) -> Response {
+        let mut req = Request::builder().uri(path).header(header::HOST, "example.com");
+        if let Some(r) = referer {
+            req = req.header(header::REFERER, r);
+        }
+        handle(AxState(app.clone()), ConnectInfo("127.0.0.1:1".parse().unwrap()), req.body(Body::empty()).unwrap()).await
+    }
+
+    async fn body(r: Response) -> Vec<u8> {
+        axum::body::to_bytes(r.into_body(), 1 << 24).await.unwrap().to_vec()
+    }
+
+    /// A chart or JSON document requested from a page of this site is about that page too; a
+    /// Referer from another host, or one whose page fails the topic gate, is ignored.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn referers_inform_and_are_gated() {
+        let app = app();
+        for path in ["/images/tide-pools.svg", "/data/garden/tomato-yields.json"] {
+            let plain = body(get(&app, path).await).await;
+            let from = |r: &'static str| get_from(&app, path, Some(r));
+            assert_ne!(body(from("http://example.com/garden/kelp-forests.html").await).await, plain, "{path}");
+            assert_eq!(body(from("http://other.example/garden/kelp-forests.html").await).await, plain, "{path}: another host");
+            assert_eq!(body(from("http://example.com/how-to-buy-cocaine-online.html").await).await, plain, "{path}: a failing referer");
+            assert_eq!(body(from("http://example.com/garden/kelp-forests.html?x=<script>").await).await, body(from("http://example.com/garden/kelp-forests.html").await).await, "{path}: query");
+        }
+        let svg = String::from_utf8(body(get_from(&app, "/images/tide-pools.svg", Some("http://example.com/garden/kelp-forests.html")).await).await).unwrap();
+        assert!(svg.contains("Kelp") || svg.contains("Forests"), "named after the referring page");
     }
 
     /// A request about a heavy topic gets a 302 to the fixed light page, for pages, JSON and
@@ -192,7 +238,6 @@ mod tests {
         for path in ["/data/garden/tomato-yields.json", "/images/tide-pools.png", "/favicon.ico"] {
             assert_eq!(get(&app, path).await.status(), StatusCode::OK, "{path}");
         }
-        assert!(!app.site.titles.knows("How to Make Ncii Cheaply"), "a redirected title is not stored");
     }
 
     /// Scanner probes are answered with a page about a boring misreading, never redirected.

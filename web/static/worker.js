@@ -2,7 +2,9 @@
 // The model is downloaded once (in parts, kept with the Cache API) straight into wasm memory.
 //
 // in:  {type: "load"}
-//      {type: "get", id, path, host, seed, nav, image}
+//      {type: "get", id, path, host, referer, seed, nav, image}
+//          referer: the path of the page this request comes from (a followed link, an image on
+//               a page), or undefined; the server gets it from the Referer header
 //          nav: the page shown changes: a page still being written stops (a newer page
 //               generation would stop it anyway; JSON and images wouldn't)
 //          image: answer only with a procedural image, never with the model
@@ -87,25 +89,27 @@ async function load() {
   postMessage({ type: "ready", ms: performance.now() - t0 });
 }
 
-async function get({ id, path, host, seed, nav, image }) {
+async function get({ id, path, host, referer, seed, nav, image }) {
   if (nav) engine.cancel();
-  const location = engine.redirect(path, host);
-  if (location !== undefined) {
-    postMessage({ type: "redirect", id, location });
+  // The topic gate: on the path (redirect) and on the referring page (dropped if it fails).
+  const admitted = JSON.parse(engine.admit(path, host, referer));
+  if (admitted.location !== undefined) {
+    postMessage({ type: "redirect", id, location: admitted.location });
     return;
   }
+  const from = admitted.referer ?? undefined;
   const contentType = Engine.content_type(path);
   // For an image shown on its own: what the chart shows (title, caption, legend), read in the
   // same step as the image so both describe the same chart.
-  const info = nav ? engine.chart_info(path, host) : undefined;
-  const body = engine.procedural(path, host);
+  const info = nav ? engine.chart_info(path, host, from) : undefined;
+  const body = engine.procedural(path, host, from);
   if (body) {
     postMessage({ type: "body", id, contentType, bytes: body.buffer, info: info && JSON.parse(info) }, [body.buffer]);
     return;
   }
   if (image) throw new Error(`${path}: not an image`);
   postMessage({ type: "start", id, contentType });
-  const stats = JSON.parse(await engine.generate(path, host, seed, (text) => postMessage({ type: "chunk", id, text })));
+  const stats = JSON.parse(await engine.generate(path, host, from, seed, (text) => postMessage({ type: "chunk", id, text })));
   postMessage({ type: "done", id, stats });
 }
 

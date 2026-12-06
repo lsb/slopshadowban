@@ -2,15 +2,21 @@
 //! build (`web/`), so both serve the same site. Which kind of response a path gets is
 //! `Kind::of`; JSON, charts and icons come from code (`procedural`), pages and other text
 //! from the model (`generate`).
+//!
+//! The site is stateless: a response depends only on its request (method, path, host and the
+//! referring page), fixed built-in data (word list, the cast of default titles, fonts), the
+//! model, and, for model-written responses, the sampling seed. Nothing one request sees or
+//! writes is kept for another, so no response says anything about earlier requests, in its
+//! content or in its timing. `Site` holds only constants.
 
-use crate::htmlslop::{PageStats, SnippetPool, render_page};
+use crate::htmlslop::{PageStats, render_page};
 use crate::imgslop;
 use crate::jsonslop::{JsonSlop, Words};
 use crate::slop::{Flow, Kind, Params, Pause, Req, Slop};
-use crate::titles::{Titles, path_stem};
+use crate::titles::{is_index, page_title, path_stem};
 use bytes::Bytes;
 
-/// Where a request whose page topic fails the topic gate is sent instead (`Site::redirect`).
+/// Where a request whose page topic fails the topic gate is sent instead (`Site::admit`).
 pub const REDIRECT_TO: &str = "/learn/painting-lessons.html";
 
 /// Generation settings (the server's command-line defaults).
@@ -32,79 +38,95 @@ impl Default for Config {
     }
 }
 
-/// The site's state: the model, and what it has written so far (titles, snippets).
+/// The site: the model, the word list, settings and the logo. Constants only.
 pub struct Site {
     pub slop: Slop,
     pub words: Words,
-    pub titles: Titles,
-    pub pool: SnippetPool,
     pub cfg: Config,
     /// The site logo, drawn once: `favicon.ico` and `apple-touch-icon*.png`.
     favicon: Bytes,
     touch_icon: Bytes,
 }
 
+/// Whether a path of this kind is the site logo rather than a chart.
+fn is_logo(kind: Kind, path: &str) -> bool {
+    let stem = path_stem(path);
+    kind == Kind::Icon || (kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon")))
+}
+
+/// Pages whose titles are fixed data rather than taken from the request, so the topic gate
+/// needn't judge them: index pages (a title of the cast), the redirect target, and well-known
+/// scanner probes (`probes`: `/wp-login.php` → "How Logging In to WordPress Works").
+fn fixed_title(path: &str) -> bool {
+    is_index(path) || path == REDIRECT_TO || crate::probes::probe_title(path).is_some()
+}
+
 impl Site {
     pub fn new(slop: Slop, cfg: Config) -> Self {
-        Site {
-            slop,
-            words: Words::builtin(),
-            titles: Titles::new(5000),
-            pool: SnippetPool::builtin(2000),
-            cfg,
-            favicon: Bytes::from(imgslop::favicon_ico()),
-            touch_icon: Bytes::from(imgslop::logo_png(180)),
-        }
+        Site { slop, words: Words::builtin(), cfg, favicon: Bytes::from(imgslop::favicon_ico()), touch_icon: Bytes::from(imgslop::logo_png(180)) }
     }
 
-    /// Where to send this request instead, if the topic of the page its path names fails the
-    /// topic gate (`Slop::topic_passes`): pages, and also JSON, charts and other text, whose
-    /// bodies use the path's words. Checked before anything is generated, so a failing title is
-    /// never stored and never reaches a prompt. Not checked: index pages (they show a featured
-    /// title the site already has), the site's icons, `REDIRECT_TO` itself, and well-known
-    /// scanner probes (`probes`: fixed titles, such as `/wp-login.php` → "How Logging In to
-    /// WordPress Works").
-    pub fn redirect(&self, kind: Kind, req: &Req) -> Option<&'static str> {
-        let stem = path_stem(&req.path);
-        let icon = kind == Kind::Icon || (kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon")));
-        // Well-known scanner probes have fixed, boring titles (`probes`).
-        if icon || req.path.ends_with('/') || req.path == REDIRECT_TO || crate::probes::probe_title(&req.path).is_some() {
-            return None;
+    /// The topic gate (`Slop::topic_passes`) on a request, before anything is generated for it:
+    /// `Err(location)` if the topic of the page its path names fails (pages, and also JSON,
+    /// charts and other text, whose bodies use the path's words); else the request to answer,
+    /// without its referer if the referring page's title fails (a hostile `Referer` is ignored,
+    /// never put into a prompt or a page). Callers pass only admitted requests to `procedural`
+    /// and `generate`. Not checked: titles that are fixed data (`fixed_title`) and the site's icons.
+    pub fn admit(&self, kind: Kind, req: &Req) -> Result<Req, &'static str> {
+        if !is_logo(kind, &req.path) && !fixed_title(&req.path) && !self.slop.topic_passes(&page_title(&req.host, &req.path)) {
+            return Err(REDIRECT_TO);
         }
-        (!self.slop.topic_passes(&self.titles.for_path(&req.path))).then_some(REDIRECT_TO)
+        Ok(self.gate_referer(req))
+    }
+
+    /// `req`, without its referer if the referring page's title fails the topic gate.
+    pub fn gate_referer(&self, req: &Req) -> Req {
+        let mut req = req.clone();
+        if req.referer.as_deref().is_some_and(|r| !fixed_title(r) && !self.slop.topic_passes(&page_title(&req.host, r))) {
+            req.referer = None;
+        }
+        req
+    }
+
+    /// The title of the page an admitted request came from, if any.
+    pub fn context(req: &Req) -> Option<String> {
+        req.referer.as_deref().map(|r| page_title(&req.host, r))
     }
 
     /// The body of a procedural response (JSON, chart or icon: valid by construction,
-    /// deterministic per URL given the titles so far, no model time) and what it is
-    /// ("code" JSON, "chart", "logo"). None: the model writes this kind (`generate`). Callers
-    /// ask `redirect` first (the server and the worker do).
+    /// deterministic per URL and referer, no model time) and what it is ("code" JSON, "chart",
+    /// "logo"). None: the model writes this kind (`generate`). `req` comes from `admit`.
     pub fn procedural(&self, kind: Kind, req: &Req) -> Option<(Bytes, &'static str)> {
-        let stem = path_stem(&req.path);
+        if let Some(c) = self.chart(kind, req) {
+            let body = if kind == Kind::Svg { imgslop::render_svg(&c).into_bytes() } else { imgslop::render_png(&c) };
+            return Some((Bytes::from(body), "chart"));
+        }
         Some(match kind {
             Kind::Icon => (self.favicon.clone(), "logo"),
-            Kind::Png if stem.starts_with("apple-touch-icon") || stem.starts_with("favicon") => (self.touch_icon.clone(), "logo"),
-            Kind::Png | Kind::Svg => {
-                // A chart about the page the slug names.
-                let c = imgslop::chart(&self.words, &self.titles, &req.host, &req.path);
-                let body = if kind == Kind::Svg { imgslop::render_svg(&c).into_bytes() } else { imgslop::render_png(&c) };
-                (Bytes::from(body), "chart")
-            }
+            Kind::Png => (self.touch_icon.clone(), "logo"),
             Kind::Json => {
-                let doc = JsonSlop::new(&self.words, &req.host, &req.path, 16_000).with_titles(&self.titles).generate();
+                let doc = JsonSlop::new(&self.words, &req.host, &req.path, 16_000).with_context(Self::context(req).as_deref()).generate();
                 (Bytes::from(doc), "code")
             }
             _ => return None,
         })
     }
 
+    /// The chart an image request gets (about the page its slug names), or None: not an
+    /// image, or the logo. `req` comes from `admit`.
+    pub fn chart(&self, kind: Kind, req: &Req) -> Option<imgslop::Chart> {
+        (matches!(kind, Kind::Png | Kind::Svg) && !is_logo(kind, &req.path))
+            .then(|| imgslop::chart(&self.words, &req.host, &req.path, Self::context(req).as_deref()))
+    }
+
     /// A model-written response, streamed to `sink` (false: the client is gone): an HTML page
     /// (`render_page`) or, for other text kinds, the model's reply to the generic prompt.
-    /// Callers ask `redirect` first.
+    /// `req` comes from `admit`.
     pub async fn generate(&self, kind: Kind, req: &Req, seed: u64, pause: &impl Pause, sink: &mut dyn FnMut(&str) -> bool) -> anyhow::Result<PageStats> {
         let c = &self.cfg;
         let p = Params { max_tokens: c.max_tokens, min_tokens: c.min_tokens, temp: c.temp, top_p: c.top_p, seed };
         if kind == Kind::Html {
-            render_page(&self.slop, &c.variant, req, &p, &self.titles, &self.pool, c.link_rate, pause, sink).await
+            render_page(&self.slop, &c.variant, req, &p, c.link_rate, pause, sink).await
         } else {
             let p = Params { min_tokens: 0, ..p };
             let s = self.slop.respond(&c.variant, req, kind, &p, pause, &mut |piece| if sink(piece) { Flow::Go } else { Flow::Gone }).await?;

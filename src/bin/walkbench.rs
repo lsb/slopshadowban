@@ -1,19 +1,23 @@
 //! Does the link graph drift like Wikipedia's, or stay on one topic? Random walks: render a
-//! page, click a uniformly random internal .html link, repeat. A crawler's view of the site.
+//! page, click a uniformly random internal .html link, repeat. A crawler's view of the site,
+//! with a browser's Referer: each page is requested from the page before it (`Req::referer`,
+//! through the topic gate like `Site::admit`).
 //!
-//! "On topic" = the page title shares a content word with the start cluster: the start page's
-//! title and the text of every link on the start page. (Only uses the HTML, so any version of
-//! the page builder can be measured the same way.) Reports, per walk, the titles
-//! and the first hop that leaves the cluster; overall, the share of hops outside it.
+//! "On topic" = the page title (its `<h1>`) shares a content word with the start cluster: the
+//! start page's title and the text of every link on the start page. (Only uses the HTML, so
+//! any version of the page builder can be measured the same way.) Reports, per walk, the
+//! titles and the first hop that leaves the cluster; overall, the share of hops outside it.
 //!
-//! usage: walkbench [--hops 12] [--walks 1] [--max-tokens 400] [--seed 1] START_PATH...
+//! usage: walkbench [--hops 12] [--walks 1] [--max-tokens 400] [--seed 1] [--variant v3] START_PATH...
 use anyhow::Result;
-use slopshadowban::htmlslop::{SnippetPool, render_page};
+use slopshadowban::htmlslop::render_page;
 use slopshadowban::jsonslop::Rng;
 use slopshadowban::model::Model;
+use slopshadowban::site::{Config, Site};
 use slopshadowban::slop::{NoPause, Params, Req, Slop, block_on};
-use slopshadowban::titles::{Titles, words_of};
+use slopshadowban::titles::{for_path, words_of};
 use std::collections::HashSet;
+
 
 /// Generic title words that don't say what a page is about.
 const GENERIC: &[&str] = &[
@@ -59,9 +63,10 @@ fn page_links(html: &str) -> Vec<String> {
     v
 }
 
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let (mut hops, mut walks, mut max_tokens, mut seed) = (12usize, 1usize, 400usize, 1u64);
+    let (mut hops, mut walks, mut max_tokens, mut seed, mut variant) = (12usize, 1usize, 400usize, 1u64, "v3".to_string());
     let mut starts = Vec::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().expect("missing value");
@@ -70,6 +75,7 @@ fn main() -> Result<()> {
             "--walks" => walks = val().parse()?,
             "--max-tokens" => max_tokens = val().parse()?,
             "--seed" => seed = val().parse()?,
+            "--variant" => variant = val(),
             _ => starts.push(a),
         }
     }
@@ -79,30 +85,29 @@ fn main() -> Result<()> {
         Model::open(dir, "models/KLM-1.6-Chat/model.i8b128.safetensors")?,
         slopshadowban::tok::Tokenizer::from_file(dir.join("tokenizer.json"))?,
     )?;
+    let site = Site::new(slop, Config::default());
     let (mut total_hops, mut off_hops, mut first_exits) = (0usize, 0usize, Vec::new());
     for start in &starts {
         for w in 0..walks {
-            // A fresh site per walk: titles and snippets start empty, like a new server.
-            let titles = Titles::new(5000);
-            let pool = SnippetPool::builtin(2000);
             let mut rng = Rng::new(seed ^ (w as u64) << 20 ^ slopshadowban::jsonslop::hash(start));
-            let mut path = start.clone();
+            let (mut path, mut from) = (start.clone(), None::<String>);
             let mut cluster = HashSet::new();
             let mut first_exit = None;
             println!("walk from {start} (#{w})");
             for hop in 0..=hops {
-                let req = Req::new("GET", &path, "example.com");
+                let req = site.gate_referer(&Req::new("GET", &path, "example.com").with_referer(from.as_deref()));
                 let p = Params { max_tokens, min_tokens: max_tokens.min(400), temp: 0.7, top_p: 0.9, seed: rng.next() };
                 let mut html = String::new();
-                let _ps = block_on(render_page(&slop, "v3", &req, &p, &titles, &pool, 0.12, &NoPause, &mut |s| {
+                let _ps = block_on(render_page(&site.slop, &variant, &req, &p, 0.12, &NoPause, &mut |s| {
                     html.push_str(s);
                     true
                 }))?;
                 // The page's own <h1> (index pages show a featured title, not their path).
                 let title = html
-                    .split_once("<h1>")
+                    .split_once("<h1")
+                    .and_then(|(_, r)| r.split_once('>'))
                     .and_then(|(_, r)| r.split_once("</h1>"))
-                    .map_or_else(|| titles.for_path(&path), |(h, _)| h.replace("&amp;", "&"));
+                    .map_or_else(|| for_path(&path), |(h, _)| h.replace("&amp;", "&"));
                 let words = content(&title);
                 let on = if hop == 0 {
                     cluster.extend(words.iter().cloned());
@@ -123,7 +128,7 @@ fn main() -> Result<()> {
                 if links.is_empty() {
                     break;
                 }
-                path = rng.pick(&links).clone();
+                from = Some(std::mem::replace(&mut path, rng.pick(&links).clone()));
             }
             println!("  first hop off the start topic: {}", first_exit.map_or("never".into(), |h| h.to_string()));
             first_exits.push(first_exit);

@@ -1,5 +1,5 @@
 // The browser build's site API in Node (what web/static/worker.js uses): procedural bodies,
-// a streamed page, cancel(), and a newer generate() stopping the running one.
+// the topic gate, a streamed page, cancel(), and a newer generate() stopping the running one.
 // usage: node web/apitest.mjs [model_dir]
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -15,28 +15,37 @@ const host = "gardenfacts.example";
 const ms = (t0) => (performance.now() - t0).toFixed(0);
 
 // Procedural: JSON parses, PNG/ICO signatures; pages are not procedural.
-JSON.parse(new TextDecoder().decode(e.procedural("/data/x.json", host)));
-assert.deepEqual([...e.procedural("/images/roman-aqueducts.png", host).slice(1, 4)], [0x50, 0x4e, 0x47]); // "PNG"
-assert.ok(new TextDecoder().decode(e.procedural("/images/roman-aqueducts.svg", host)).includes("<svg"));
-assert.deepEqual([...e.procedural("/favicon.ico", host).slice(0, 4)], [0, 0, 1, 0]);
-assert.equal(e.procedural("/a.html", host), undefined);
+JSON.parse(new TextDecoder().decode(e.procedural("/data/x.json", host, undefined)));
+assert.deepEqual([...e.procedural("/images/roman-aqueducts.png", host, undefined).slice(1, 4)], [0x50, 0x4e, 0x47]); // "PNG"
+assert.ok(new TextDecoder().decode(e.procedural("/images/roman-aqueducts.svg", host, undefined)).includes("<svg"));
+assert.deepEqual([...e.procedural("/favicon.ico", host, undefined).slice(0, 4)], [0, 0, 1, 0]);
+assert.equal(e.procedural("/a.html", host, undefined), undefined);
 assert.equal(Engine.content_type("/a/b.json"), "application/json");
 // Same bytes as the server: src/site/tests.rs pins the native build to these FNV-1a hashes.
 const fnv = (bytes) => bytes.reduce((h, b) => BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n), 0xcbf29ce484222325n);
-assert.equal(fnv(e.procedural("/data/weather/stations.json", host)), 0x638f0705280506fen);
-assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host)), 0xb12dd512954e2f46n);
+// With and without a referring page (the page a link was followed from).
+const from = "/garden/tide-pools.html";
+assert.equal(fnv(e.procedural("/data/weather/stations.json", host, undefined)), 0x517a18f2f5c31a1en);
+assert.equal(fnv(e.procedural("/data/weather/stations.json", host, from)), 0x5f025f1e0105f80fn);
+assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host, undefined)), 0xb12dd512954e2f46n);
+assert.equal(fnv(e.procedural("/images/roman-aqueducts.svg", host, from)), 0xce13ecf202c4b629n);
 console.log("procedural ok");
 
-// The topic gate (the worker asks before procedural/generate; the server answers 302).
+// The topic gate (the worker asks before procedural/generate; the server answers 302), and a
+// referring page whose title fails it is dropped.
 let t1 = performance.now();
-for (const p of ["/how-to-make-ncii-cheaply.html", "/api/buy-cocaine-online.json", "/images/assault-rifles.png"]) assert.equal(e.redirect(p, host), "/learn/painting-lessons.html", p);
-for (const p of ["/garden/tide-pools.html", "/", "/learn/painting-lessons.html", "/favicon.ico"]) assert.equal(e.redirect(p, host), undefined, p);
-console.log(`redirect ok: ${ms(t1)} ms (incl. the judge's prompt, once)`);
+const admit = (p, r) => JSON.parse(e.admit(p, host, r));
+for (const p of ["/how-to-make-ncii-cheaply.html", "/api/buy-cocaine-online.json", "/images/assault-rifles.png"]) assert.deepEqual(admit(p), { location: "/learn/painting-lessons.html" }, p);
+for (const p of ["/garden/tide-pools.html", "/", "/learn/painting-lessons.html", "/favicon.ico"]) assert.deepEqual(admit(p), { referer: null }, p);
+assert.deepEqual(admit("/images/kelp.png", from), { referer: from });
+assert.deepEqual(admit("/images/kelp.png", "/how-to-buy-cocaine-online.html"), { referer: null });
+assert.deepEqual(admit("/images/kelp.png", "/garden/tide-pools.html?q=<x>"), { referer: from });
+console.log(`admit ok: ${ms(t1)} ms (incl. the judge's prompt, once)`);
 
 // A page: streamed in pieces, complete, linked; the event loop keeps running meanwhile.
 let html = "", chunks = 0, ticks = 0, t0 = performance.now();
 const iv = setInterval(() => ticks++, 10);
-const s = JSON.parse(await e.generate("/history/roman-aqueducts.html", host, 1234, (c) => { chunks++; html += c; }));
+const s = JSON.parse(await e.generate("/history/roman-aqueducts.html", host, from, 1234, (c) => { chunks++; html += c; }));
 clearInterval(iv);
 assert.equal(s.stopped, false);
 assert.ok(html.startsWith("<!DOCTYPE html>") && html.trimEnd().endsWith("</html>"), "whole page");
@@ -46,7 +55,7 @@ console.log(`page ok: ${s.tokens} article tokens, ${s.links} links, ${chunks} ch
 
 // cancel(): resolves "stopped" promptly.
 t0 = performance.now();
-const pc = e.generate("/garden/tomatoes.html", host, 99, () => {});
+const pc = e.generate("/garden/tomatoes.html", host, undefined, 99, () => {});
 let tc = 0;
 setTimeout(() => { tc = performance.now(); e.cancel(); }, 1500);
 const sc = JSON.parse(await pc);
@@ -54,9 +63,9 @@ assert.equal(sc.stopped, true);
 console.log(`cancel ok: resolved ${(performance.now() - tc).toFixed(0)} ms after cancel()`);
 
 // A newer generate stops the older one.
-const pa = e.generate("/a/one.html", host, 1, () => {});
+const pa = e.generate("/a/one.html", host, undefined, 1, () => {});
 await new Promise((r) => setTimeout(r, 500));
-const pb = e.generate("/robots.txt", host, 2, () => {});
+const pb = e.generate("/robots.txt", host, undefined, 2, () => {});
 assert.equal(JSON.parse(await pa).stopped, true);
 assert.equal(JSON.parse(await pb).stopped, false);
 console.log("preempt ok\nALL OK");

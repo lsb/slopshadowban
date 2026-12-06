@@ -3,7 +3,9 @@
 //! Shape: one big object with many snake_case keys; values are long arrays of silly integers,
 //! nested objects, phrases, links to other HTML pages and JSON endpoints (alone and in arrays),
 //! booleans, nulls and numbers. Words come from the tokenizer's whole-word tokens, mixed with the
-//! words of the requested path so documents look on-topic.
+//! words of the requested path (and of the referring page's title) so documents look on-topic.
+//! Page links go to titles of the rotating cast (`titles::cast`), the referring page, or made-up
+//! slugs: nothing depends on earlier requests.
 
 use std::fmt::Write;
 
@@ -38,6 +40,13 @@ impl Rng {
     }
 }
 
+/// Lowercase words of a path or title (3+ letters), without URL noise ("json", "api"…).
+fn topic_words(s: &str) -> impl Iterator<Item = String> + '_ {
+    s.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 3 && !matches!(w.to_ascii_lowercase().as_str(), "json" | "html" | "api" | "php" | "www" | "the" | "and" | "for" | "with" | "from"))
+        .map(|w| w.to_ascii_lowercase())
+}
+
 /// FNV-1a, for seeding from a URL.
 pub fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
@@ -61,9 +70,8 @@ impl Words {
 pub struct JsonSlop<'a> {
     rng: Rng,
     words: &'a [String],
-    /// Link targets: when set (and non-empty), most links are URLs of titles the site has
-    /// written. Output then depends on what pages were served before, not only on the URL.
-    titles: Option<&'a crate::titles::Titles>,
+    /// The title of the page that linked here (the referer), if any: some links lead back to it.
+    context: Option<String>,
     topic: Vec<String>,
     out: String,
     target: usize,
@@ -74,28 +82,38 @@ const SILLY: [i64; 12] = [0, 1, 2, 3, 7, 13, 42, 69, 420, 1337, 9001, 8675309];
 impl<'a> JsonSlop<'a> {
     /// `path` seeds the generator and supplies topic words; `target` is roughly the size in bytes.
     pub fn new(words: &'a Words, host: &str, path: &str, target: usize) -> Self {
-        let topic: Vec<String> = path
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .filter(|w| w.len() >= 3 && !matches!(*w, "json" | "html" | "api" | "php" | "www"))
-            .map(|w| w.to_ascii_lowercase())
-            .collect();
-        JsonSlop { rng: Rng::new(hash(host) ^ hash(path).rotate_left(17)), words: &words.words, titles: None, topic, out: String::new(), target }
+        let topic: Vec<String> = topic_words(path).collect();
+        JsonSlop { rng: Rng::new(hash(host) ^ hash(path).rotate_left(17)), words: &words.words, context: None, topic, out: String::new(), target }
     }
 
-    pub fn with_titles(mut self, titles: &'a crate::titles::Titles) -> Self {
-        self.titles = Some(titles).filter(|t| !t.is_empty());
+    /// The document was linked from the page titled `title` (the referer's title, after the
+    /// topic gate): its words join the topic words, and some links lead back to it. Seeds the
+    /// generator too, so the same URL from another page is another document.
+    pub fn with_context(mut self, title: Option<&str>) -> Self {
+        if let Some(t) = title {
+            self.rng = Rng::new(self.rng.next() ^ hash(t));
+            self.topic.extend(topic_words(t));
+            self.context = Some(t.to_string());
+        }
         self
     }
 
-    /// A title the site has already written, on this document's topic when one matches.
-    fn title(&mut self, titles: &crate::titles::Titles) -> Option<String> {
-        if !self.topic.is_empty() && self.rng.chance(0.5) {
-            let w = self.rng.pick(&self.topic).clone();
-            if let Some(t) = titles.about(&w, &mut self.rng) {
-                return Some(t);
+    /// A page title to link to: the referring page's now and then, else a title of the rotating
+    /// cast (`titles::cast`), on this document's topic when one matches. None: a made-up slug.
+    fn title(&mut self) -> Option<String> {
+        let r = self.rng.range(0, 99);
+        if r < 10 {
+            if let Some(t) = &self.context {
+                return Some(t.clone());
             }
         }
-        titles.pick(&mut self.rng)
+        if r < 30 && !self.topic.is_empty() {
+            let w = self.rng.pick(&self.topic).clone();
+            if let Some(t) = crate::titles::cast_about(&w, &mut self.rng) {
+                return Some(t.to_string());
+            }
+        }
+        (r < 60).then(|| crate::titles::cast_pick(&mut self.rng).to_string())
     }
 
     fn word(&mut self) -> String {
@@ -117,7 +135,7 @@ impl<'a> JsonSlop<'a> {
     }
 
     fn html_link(&mut self) -> String {
-        if let Some(t) = self.titles.and_then(|t| self.title(t)) {
+        if let Some(t) = self.title() {
             return crate::titles::html_url(&t);
         }
         let (a, s) = (self.word(), self.slug());
@@ -125,17 +143,17 @@ impl<'a> JsonSlop<'a> {
     }
 
     fn json_link(&mut self) -> String {
-        if let Some(t) = self.titles.and_then(|t| self.title(t)) {
+        if let Some(t) = self.title() {
             return crate::titles::json_url(&t);
         }
         let (a, b) = (self.word(), self.slug());
         if self.rng.chance(0.5) { format!("/api/{a}/{b}.json") } else { format!("/data/{a}-{b}.json") }
     }
 
-    /// A chart: of a title the site has written (as for page links), else of a made-up slug.
+    /// A chart: of a page title (as for page links), else of a made-up slug.
     fn image_link(&mut self) -> String {
         let svg = self.rng.chance(0.3);
-        if let Some(t) = self.titles.and_then(|t| self.title(t)) {
+        if let Some(t) = self.title() {
             return crate::titles::image_url(&t, svg);
         }
         let s = self.slug();

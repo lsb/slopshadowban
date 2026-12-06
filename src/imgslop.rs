@@ -3,13 +3,13 @@
 //!
 //! Like the JSON, charts come from code, not the model, and like links they are about something:
 //! `/images/{slug}.png` is the chart of the page that slug names, titled with that page's title,
-//! its series/groups/categories named after that page's concepts. Generation makes a `Chart`
-//! (plain data); `plotters` draws it (PNG via its bitmap backend, or SVG), with text measured and
+//! its series/groups/categories named after words of the page it was requested from (the
+//! referer). Generation makes a `Chart` (plain data); `plotters` draws it (PNG via its bitmap backend, or SVG), with text measured and
 //! rasterized by ab_glyph from an embedded DejaVu Sans Condensed. Background and plot panel are dithered with blue noise (a 64x64
 //! void-and-cluster tile, offset per URL).
 
 use crate::jsonslop::{Rng, Words, hash};
-use crate::titles::Titles;
+use crate::titles::for_path;
 use plotters::coord::Shift;
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
@@ -190,8 +190,8 @@ pub enum Body {
 
 impl Chart {
     /// The names a reader sees in the chart that could be pages of their own: line series and
-    /// scatter groups (the legend), bar categories (bar series are years). Usually this page's
-    /// concepts (see `chart`).
+    /// scatter groups (the legend), bar categories (bar series are years). Usually named after
+    /// words of the page it was requested from (see `chart`).
     pub fn names(&self) -> Vec<String> {
         match &self.body {
             Body::Lines { series, .. } => series.iter().map(|(n, _)| n.clone()).collect(),
@@ -259,7 +259,7 @@ struct Gen<'a> {
     rng: Rng,
     words: &'a [String],
     topic: Vec<String>,
-    /// The subject's concepts (shuffled): used first for series, groups and categories, once each.
+    /// Names from the referring page's title (shuffled): used first for series, groups and categories, once each.
     names: Vec<String>,
     next_name: usize,
     used: std::collections::HashSet<String>,
@@ -275,7 +275,7 @@ impl Gen<'_> {
         if !self.topic.is_empty() && self.rng.chance(0.3) { self.rng.pick(&self.topic).clone() } else { self.rng.pick(self.words).clone() }
     }
 
-    /// A name for a series, group or category: the subject's concepts first; distinct within
+    /// A name for a series, group or category: `names` first; distinct within
     /// one chart.
     fn name(&mut self) -> String {
         while let Some(c) = self.names.get(self.next_name).cloned() {
@@ -390,22 +390,35 @@ fn bars(g: &mut Gen) -> (Body, String, String, String) {
 }
 
 /// The chart for an image URL, `/images/{slug}.png`: titled with the page title the slug names
-/// (`Titles::for_path`), its series/groups/categories named after what that page is about
-/// (`Titles::subject`), else after words of the path and the word list. Deterministic per host,
-/// path and what the site knows about the subject.
-pub fn chart(words: &Words, titles: &Titles, host: &str, path: &str) -> Chart {
-    let topic = path
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|w| w.len() >= 4 && !matches!(*w, "images" | "chart" | "charts" | "html"))
-        .map(|w| w.to_ascii_lowercase())
-        .collect();
+/// (`titles::for_path`). `context`: the title of the page the image was requested from (the
+/// referer, after the topic gate), whose words name the first series, groups or categories (the
+/// chart of a concept on a page about tide pools has a "Tide" and a "Pools" series); the rest are
+/// named from words of the path, the context and the word list. Deterministic per host, path
+/// and context.
+pub fn chart(words: &Words, host: &str, path: &str, context: Option<&str>) -> Chart {
+    let title = for_path(path);
+    let content = |s: &str| -> Vec<String> {
+        s.split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|w| w.len() >= 4 && !matches!(w.to_ascii_lowercase().as_str(), "images" | "chart" | "charts" | "html" | "with" | "from" | "into" | "their" | "that" | "them" | "they" | "what" | "your"))
+            .map(|w| w.to_ascii_lowercase())
+            .collect()
+    };
+    let mut topic = content(path);
+    let own = content(&title);
+    let mut names: Vec<String> = Vec::new();
+    for w in context.map(content).unwrap_or_default() {
+        if !own.contains(&w) && !names.contains(&capitalize(&w)) {
+            names.push(capitalize(&w));
+        }
+        topic.push(w);
+    }
     // Seeded without the extension: .png and .svg of one subject are the same chart.
     let base = match path.rfind('.') {
         Some(i) if !path[i..].contains('/') => &path[..i],
         _ => path,
     };
-    let mut g = Gen { rng: Rng::new(hash(host).rotate_left(11) ^ hash(base) ^ 0x1a6e_5109), words: &words.words, topic, names: Vec::new(), next_name: 0, used: Default::default() };
-    let mut names = titles.subject(path);
+    let seed = hash(host).rotate_left(11) ^ hash(base) ^ 0x1a6e_5109 ^ context.map_or(0, |t| hash(t).rotate_left(37));
+    let mut g = Gen { rng: Rng::new(seed), words: &words.words, topic, names: Vec::new(), next_name: 0, used: Default::default() };
     for i in (1..names.len()).rev() {
         names.swap(i, g.rng.range(0, i as u64) as usize);
     }
@@ -420,7 +433,7 @@ pub fn chart(words: &Words, titles: &Titles, host: &str, path: &str) -> Chart {
     let fig = g.rng.range(1, 24);
     let site = host.split(':').next().unwrap_or(host);
     let source = format!("Source: {site} {}; calculations by the authors.", g.rng.pick(SOURCES));
-    Chart { title: titles.for_path(path), caption: format!("Figure {fig}. {caption}"), source, x_label, y_label, body, noise }
+    Chart { title, caption: format!("Figure {fig}. {caption}"), source, x_label, y_label, body, noise }
 }
 
 // ---------------------------------------------------------------------------------------------

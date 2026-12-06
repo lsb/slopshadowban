@@ -1,13 +1,14 @@
-//! Page titles: link text and URLs for the slop site.
+//! Page titles: link text and URLs for the slop site. Everything here is a pure function of its
+//! arguments: the site keeps no record of what it has served (`site`).
 //!
 //! Titles are written by the model at runtime: for each page it lists titles of related articles
-//! (`Slop::related_titles`), and the `##` headings it writes are kept too. Every title has one URL,
-//! `/{section}/{slug}.html`, so a link's text and the page it leads to agree, and a request for
-//! that URL gets the exact title back (from the slug index, or by un-slugging).
+//! (`Slop::related_titles`) and concepts, and the `##` headings it writes are kept too. Every
+//! title has one URL, `/{section}/{slug}.html`, and the slug spells the title closely enough that
+//! un-slugging it gives the title back (`for_path`), so a link's text and the page it leads to
+//! agree without the site remembering anything. Pages with no title of their own (index pages)
+//! and link lists that need more targets use the rotating cast (`cast`): fixed light titles.
 
 use crate::jsonslop::{Rng, hash};
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
 
 pub const SECTIONS: &[&str] = &["blog", "guides", "articles", "learn", "topics", "resources", "news", "how-to", "features", "library"];
 
@@ -75,7 +76,15 @@ pub fn heading_title(h: &str) -> Option<String> {
     (t.split_whitespace().count() >= 4).then_some(t)
 }
 
+/// The URL slug of a title: words joined by `-`; `&` becomes "and", apostrophes go; a colon
+/// becomes `--`. Words are lowercased unless they have a capital after their first letter
+/// ("API", "WordPress", "iPhone"), so that `unslug` can give them back as written.
 pub fn slugify(title: &str) -> String {
+    let parts: Vec<String> = title.split(':').map(slug_part).filter(|s| !s.is_empty()).collect();
+    parts.join("--")
+}
+
+fn slug_part(title: &str) -> String {
     let mut s = String::new();
     for w in title.split(|c: char| !c.is_ascii_alphanumeric() && c != '&' && c != '\'') {
         let w = w.replace('\'', "");
@@ -86,20 +95,33 @@ pub fn slugify(title: &str) -> String {
         if !s.is_empty() {
             s.push('-');
         }
-        s.push_str(&w.to_ascii_lowercase());
+        if w.chars().skip(1).any(|c| c.is_ascii_uppercase()) {
+            s.push_str(&w);
+        } else {
+            s.push_str(&w.to_ascii_lowercase());
+        }
     }
     s
 }
 
-/// Title case from a slug-ish string: "how-to-grow-tomatoes" -> "How to Grow Tomatoes".
+/// Title case from a slug-ish string: "how-to-grow-tomatoes" -> "How to Grow Tomatoes",
+/// "wordpress-basics--the-API" -> "Wordpress Basics: The API". The inverse of `slugify` for
+/// titles in title case without other punctuation.
 pub fn unslug(stem: &str) -> String {
+    let parts: Vec<String> = stem.split("--").map(unslug_part).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() { "Home".to_string() } else { parts.join(": ") }
+}
+
+fn unslug_part(stem: &str) -> String {
     let words: Vec<String> = stem
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .enumerate()
         .map(|(i, w)| {
             let lw = w.to_ascii_lowercase();
-            if i > 0 && SMALL.contains(&lw.as_str()) {
+            if w.chars().skip(1).any(|c| c.is_ascii_uppercase()) {
+                w.to_string() // as written ("API", "iPhone")
+            } else if i > 0 && SMALL.contains(&lw.as_str()) {
                 lw
             } else {
                 let mut c = w.chars();
@@ -107,7 +129,7 @@ pub fn unslug(stem: &str) -> String {
             }
         })
         .collect();
-    if words.is_empty() { "Home".to_string() } else { words.join(" ") }
+    words.join(" ")
 }
 
 fn section(slug: &str) -> &'static str {
@@ -146,152 +168,52 @@ pub fn mentions(title: &str, word: &str) -> bool {
     title.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.eq_ignore_ascii_case(word))
 }
 
-struct Inner {
-    /// Bounded list of titles to link to from anywhere (JSON, pages without related titles).
-    list: Vec<String>,
-    /// Slug -> index in `list`, for the titles currently in it.
-    listed: HashMap<String, u32>,
-    /// Word -> indices of the titles in `list` that contain it (kept exact on replacement).
-    by_word: HashMap<String, Vec<u32>>,
-    /// Recently linked titles (bounded, oldest dropped first), so a link's URL resolves back
-    /// to the exact title; older URLs fall back to un-slugging.
-    by_slug: HashMap<String, String>,
-    slug_order: VecDeque<String>,
-    /// Slug -> the concepts the model named for that page (bounded, oldest dropped first), so
-    /// the page's chart can be about the same things as the page.
-    subjects: HashMap<String, Vec<String>>,
-    subject_order: VecDeque<String>,
+/// The title of the page at `path`, from the path alone: a scanner probe's fixed title
+/// (`probes`), else the un-slugged last segment.
+pub fn for_path(path: &str) -> String {
+    match crate::probes::probe_title(path) {
+        Some(t) => t.to_string(),
+        None => unslug(path_stem(path)),
+    }
 }
 
-/// Site-wide store of the titles the model has written.
-pub struct Titles {
-    inner: Mutex<Inner>,
-    cap: usize,
-    slug_cap: usize,
+/// Whether `path` is an index page (`/`, `/learn/`): a "featured article" page (`page_title`).
+/// A probe with a trailing slash (`/wp-admin/`) is a page of its own.
+pub fn is_index(path: &str) -> bool {
+    path.ends_with('/') && crate::probes::probe_title(path).is_none()
 }
 
-impl Titles {
-    pub fn new(cap: usize) -> Self {
-        let inner = Inner {
-            list: Vec::new(),
-            listed: HashMap::new(),
-            by_word: HashMap::new(),
-            by_slug: HashMap::new(),
-            slug_order: VecDeque::new(),
-            subjects: HashMap::new(),
-            subject_order: VecDeque::new(),
-        };
-        Titles { inner: Mutex::new(inner), cap, slug_cap: cap * 20 }
+/// The title the page at `path` on `host` shows: for an index page, its featured article, a
+/// title of the cast chosen by host and path (titled "Home"/"Learn", the model wrote about
+/// houses and about learning, and random walks drained into them; step 11); else `for_path`.
+pub fn page_title(host: &str, path: &str) -> String {
+    if is_index(path) {
+        let c = cast();
+        c[(hash(host).rotate_left(23) ^ hash(path)) as usize % c.len()].to_string()
+    } else {
+        for_path(path)
     }
+}
 
-    /// Whether `title` (by its slug) is stored.
-    pub fn knows(&self, title: &str) -> bool {
-        self.inner.lock().unwrap().by_slug.contains_key(&slugify(title))
-    }
+/// The rotating cast: about 100 fixed light titles (`assets/defaults.txt`), for pages without a
+/// title of their own and for link targets beyond the page's own (`LinkWeaver::topical`, JSON).
+/// Each one round-trips through its URL and passes the topic gate (tests).
+pub fn cast() -> &'static [&'static str] {
+    static CAST: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        include_str!("../assets/defaults.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    });
+    &CAST
+}
 
-    pub fn add(&self, title: &str, rng: &mut Rng) {
-        let slug = slugify(title);
-        let mut g = self.inner.lock().unwrap();
-        if g.listed.contains_key(&slug) {
-            return;
-        }
-        if g.by_slug.insert(slug.clone(), title.to_string()).is_none() {
-            g.slug_order.push_back(slug.clone());
-            if g.slug_order.len() > self.slug_cap {
-                let old = g.slug_order.pop_front().unwrap();
-                g.by_slug.remove(&old);
-            }
-        }
-        let i = if g.list.len() < self.cap {
-            g.list.push(title.to_string());
-            g.list.len() - 1
-        } else {
-            // Replace a random entry and drop it from the indexes.
-            let i = rng.below(g.list.len());
-            let old = std::mem::replace(&mut g.list[i], title.to_string());
-            g.listed.remove(&slugify(&old));
-            for w in words_of(&old) {
-                if let Some(v) = g.by_word.get_mut(&w) {
-                    v.retain(|&j| j != i as u32);
-                    if v.is_empty() {
-                        g.by_word.remove(&w);
-                    }
-                }
-            }
-            i
-        };
-        g.listed.insert(slug, i as u32);
-        for w in words_of(title) {
-            let v = g.by_word.entry(w).or_default();
-            if v.last() != Some(&(i as u32)) {
-                v.push(i as u32); // a word repeated in one title is indexed once
-            }
-        }
-    }
+/// A title of the cast.
+pub fn cast_pick(rng: &mut Rng) -> &'static str {
+    rng.pick(cast())
+}
 
-    pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().list.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// The title for a request path: exact if we ever linked to it, else un-slugged.
-    pub fn for_path(&self, path: &str) -> String {
-        if let Some(t) = crate::probes::probe_title(path) {
-            return t.to_string();
-        }
-        let stem = path_stem(path);
-        if let Some(t) = self.inner.lock().unwrap().by_slug.get(&stem.to_ascii_lowercase()) {
-            return t.clone();
-        }
-        unslug(stem)
-    }
-
-    /// Remember what the page titled `title` is about (its concepts).
-    pub fn set_subject(&self, title: &str, things: &[String]) {
-        let slug = slugify(title);
-        let mut g = self.inner.lock().unwrap();
-        if g.subjects.insert(slug.clone(), things.to_vec()).is_none() {
-            g.subject_order.push_back(slug);
-            if g.subject_order.len() > self.cap {
-                let old = g.subject_order.pop_front().unwrap();
-                g.subjects.remove(&old);
-            }
-        }
-    }
-
-    /// What the page a path names (by its slug) is about: its own concepts if that page was
-    /// generated, else its siblings (the other concepts of the latest page that named it as a
-    /// concept), else nothing.
-    pub fn subject(&self, path: &str) -> Vec<String> {
-        let stem = path_stem(path).to_ascii_lowercase();
-        let g = self.inner.lock().unwrap();
-        if let Some(v) = g.subjects.get(&stem) {
-            return v.clone();
-        }
-        for page in g.subject_order.iter().rev() {
-            let v = &g.subjects[page];
-            if v.iter().any(|c| slugify(c) == stem) {
-                return v.iter().filter(|c| slugify(c) != stem).cloned().collect();
-            }
-        }
-        Vec::new()
-    }
-
-    pub fn pick(&self, rng: &mut Rng) -> Option<String> {
-        let g = self.inner.lock().unwrap();
-        (!g.list.is_empty()).then(|| g.list[rng.below(g.list.len())].clone())
-    }
-
-    /// A stored title containing `word`, if there is one.
-    pub fn about(&self, word: &str, rng: &mut Rng) -> Option<String> {
-        let w = word.to_ascii_lowercase();
-        let g = self.inner.lock().unwrap();
-        let v = g.by_word.get(&w)?;
-        Some(g.list[v[rng.below(v.len())] as usize].clone())
-    }
+/// A title of the cast that contains `word`, if any does.
+pub fn cast_about(word: &str, rng: &mut Rng) -> Option<&'static str> {
+    let hits: Vec<&'static str> = cast().iter().copied().filter(|t| mentions(t, word)).collect();
+    (!hits.is_empty()).then(|| *rng.pick(&hits))
 }
 
 #[cfg(test)]

@@ -1,19 +1,14 @@
 use super::*;
 
-fn setup() -> (Words, Titles) {
-    let titles = Titles::new(10);
-    titles.add("Quarterly Financials for Small Garden Centers", &mut Rng::new(1));
-    (Words::builtin(), titles)
-}
 
 #[test]
 fn charts_are_deterministic_valid_and_titled() {
-    let (words, titles) = setup();
+    let words = Words::builtin();
     let mut kinds = std::collections::HashSet::new();
     for i in 0..40 {
         let path = format!("/images/quarterly-financials-for-small-garden-centers-{i}.png");
-        let a = chart(&words, &titles, "example.com", &path);
-        assert_eq!(a, chart(&words, &titles, "example.com", &path), "same URL, same chart");
+        let a = chart(&words, "example.com", &path, None);
+        assert_eq!(a, chart(&words, "example.com", &path, None), "same URL, same chart");
         kinds.insert(std::mem::discriminant(&a.body));
         let png = render_png(&a);
         let img = png::Decoder::new(std::io::Cursor::new(&png)).read_info().expect("decodes");
@@ -22,8 +17,8 @@ fn charts_are_deterministic_valid_and_titled() {
         assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>") && svg.contains("url(#bn)"), "{svg:.300}");
     }
     assert_eq!(kinds.len(), 3, "line, scatter and bar charts all occur");
-    let known = chart(&words, &titles, "h", "/images/quarterly-financials-for-small-garden-centers.png");
-    assert_eq!(known, chart(&words, &titles, "h", "/images/quarterly-financials-for-small-garden-centers.svg"), "one chart, two formats");
+    let known = chart(&words, "h", "/images/quarterly-financials-for-small-garden-centers.png", None);
+    assert_eq!(known, chart(&words, "h", "/images/quarterly-financials-for-small-garden-centers.svg", None), "one chart, two formats");
     assert_eq!(known.title, "Quarterly Financials for Small Garden Centers");
     assert!(render_svg(&known).contains("Quarterly Financials for Small Garden Centers"));
 }
@@ -37,17 +32,18 @@ fn names(c: &Chart) -> Vec<String> {
 }
 
 #[test]
-fn charts_use_the_subject() {
-    let (words, titles) = setup();
-    let things: Vec<String> = ["Potting soil", "Seed trays", "Watering cans"].map(String::from).to_vec();
-    titles.set_subject("Quarterly Financials for Small Garden Centers", &things);
-    let c = chart(&words, &titles, "h", "/images/quarterly-financials-for-small-garden-centers.svg");
+fn charts_use_the_referring_page() {
+    let words = Words::builtin();
+    // A concept's chart on a page about garden centers: named after that page's words (not the
+    // chart's own), and another chart than the same URL without a referring page.
+    let from = "Quarterly Financials for Small Garden Centers";
+    let c = chart(&words, "h", "/images/seed-trays.png", Some(from));
+    assert_eq!(c.title, "Seed Trays");
     let n = names(&c);
-    assert!(n.iter().take(3).all(|x| things.contains(x)), "{n:?}");
-    // A concept's chart, before its own page exists: the other concepts of the page that named it.
-    let c = chart(&words, &titles, "h", "/images/seed-trays.png");
-    let n = names(&c);
-    assert!(n.contains(&"Potting soil".to_string()) && !n.contains(&"Seed trays".to_string()), "{n:?}");
+    let want = ["Quarterly", "Financials", "Small", "Garden", "Centers"];
+    assert!(n.iter().take(2).all(|x| want.contains(&x.as_str())), "{n:?}");
+    assert_ne!(c, chart(&words, "h", "/images/seed-trays.png", None));
+    assert_eq!(c, chart(&words, "h", "/images/seed-trays.svg", Some(from)));
 }
 
 #[test]
@@ -105,12 +101,11 @@ fn blue_noise_is_a_permutation_without_clumps() {
 fn font_covers_chart_text() {
     use ab_glyph::Font;
     let font = ab_glyph::FontRef::try_from_slice(TTF).unwrap();
-    let (words, titles) = setup();
-    titles.set_subject("Quarterly Financials for Small Garden Centers", &["Potting soil", "Seed trays"].map(String::from));
+    let words = Words::builtin();
     let mut chars: std::collections::BTreeSet<char> = (' '..='~').collect();
     for i in 0..300 {
         for path in [format!("/images/chart-{i}.svg"), format!("/images/quarterly-financials-for-small-garden-centers-{i}.svg"), "/images/seed-trays.svg".into()] {
-            chars.extend(render_svg(&chart(&words, &titles, &format!("site{i}.example"), &path)).chars());
+            chars.extend(render_svg(&chart(&words, &format!("site{i}.example"), &path, None)).chars());
         }
     }
     let missing: String = chars.into_iter().filter(|&c| c != '\n' && font.glyph_id(c).0 == 0).collect();

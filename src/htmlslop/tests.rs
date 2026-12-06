@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn weaves_links_outside_tags_only() {
-    let titles = Titles::new(10);
-    let mut w = LinkWeaver::new(&titles, "h", "/p", 1.0); // link every eligible word
+    let mut w = LinkWeaver::new("h", "/p", 1.0); // link every eligible word
     w.related = ["Hello Wonderful Alphas", "The World of Betas", "Gammas for Everyone"].map(String::from).to_vec();
     let mut out = w.push("<title>Some Title</title><p>Hello wonderful <a href=\"/x\">existing link</a> world</p>");
     out += &w.push("<p>alphas betas</p");
@@ -13,19 +12,22 @@ fn weaves_links_outside_tags_only() {
     assert!(out.contains("href=\"/") && out.contains("title=\"Article: Hello Wonderful Alphas\">Hello</a>"), "{out}");
     assert!(out.contains(">Hello</a>") && out.contains(">wonderful</a>") && out.contains(">world</a>"), "{out}");
     assert!(out.contains(">betas</a></p><h2><a href") && out.contains(">Gammas</a></h2>"), "{out}");
-    assert_eq!(link_list(&mut w, 8, false).len(), 3, "lists hold distinct titles");
+    // 60% related titles, the rest from the cast (this weaver has no concepts).
+    let list = link_list(&mut w, 8, false);
+    assert_eq!(list.iter().collect::<std::collections::HashSet<_>>().len(), list.len(), "lists hold distinct titles");
+    assert!(list.len() >= 5 && list.iter().any(|(_, t)| w.related.contains(t)) && list.iter().any(|(_, t)| crate::titles::cast().contains(&t.as_str())), "{list:?}");
     assert_eq!(concept("Rome", false).as_deref(), Some("Rome"));
     assert_eq!(concept("Rome", true), None, "a capital at a sentence start says nothing");
     assert_eq!(concept("fermentation", false), None);
     assert_eq!(concept("starter", false), None);
-    let mut w2 = LinkWeaver::new(&titles, "h", "/q", 1.0);
+    let mut w2 = LinkWeaver::new("h", "/q", 1.0);
     w2.concept_share = 1.0;
     w2.json_share = 0.0;
     let o = w2.push("<p>Bakers in Paris value fermentation.</p>");
     assert!(o.contains("title=\"Article: Paris\">Paris</a>"), "{o}");
     assert!(!o.contains("title=\"Article: Bakers\""), "sentence-initial capital is not a proper noun: {o}");
-    assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How to Train");
-    assert_eq!(title_from_path("/"), "Home");
+    assert_eq!(for_path("/blog/2024/how-to-train.html"), "How to Train");
+    assert_eq!(for_path("/"), "Home");
 }
 
 
@@ -64,8 +66,7 @@ fn stylesheet_name_is_its_content_hash() {
 
 #[test]
 fn frame_links_the_stylesheet_and_is_balanced() {
-    let titles = Titles::new(10);
-    let mut w = LinkWeaver::new(&titles, "h", "/a/b.html", 0.0);
+    let mut w = LinkWeaver::new("h", "/a/b.html", 0.0);
     let head = frame_head(&mut w, "example.com", "/a/b.html", "B");
     assert!(head.contains(&format!("<link rel=\"stylesheet\" href=\"{STYLESHEET}\">")), "{head}");
     assert!(head.contains("<li class=\"breadcrumb-item\"><a href=\"/a/\" title=\"Section: A\">A</a></li>") && head.contains("aria-current=\"page\">B</li>"), "{head}");
@@ -73,13 +74,13 @@ fn frame_links_the_stylesheet_and_is_balanced() {
     w.concepts = vec!["Rome".into(), "Tiber".into()];
     w.related = vec!["Roman Roads".into()];
     let side = side_start() + &related_item("Roman Roads") + SIDE_SEE_ALSO + &concept_item("Rome") + &concept_item("Tiber")
-        + &frame_side_end(&mut w, &SnippetPool::builtin(10), &mut Rng::new(1));
+        + &frame_side_end(&mut w);
     assert!(side.contains(">See also</h2>") && side.contains(">Rome</a>") && side.contains("<aside") && side.ends_with("<div class=\"slop-rest\">\n"), "{side}");
     assert!(head.contains(LAYOUT_CSS) && head.ends_with("<div class=\"slop-columns\">\n<div class=\"slop-opening\">\n"), "{head}");
     let tail = frame_tail(&mut w, &mut Rng::new(1), "example.com");
     assert!(tail.ends_with("</html>\n"), "{tail}");
     assert_eq!(tail.matches("<figure").count(), 2);
-    let mut woven = LinkWeaver::new(&titles, "h", "/a/b.html", 1.0);
+    let mut woven = LinkWeaver::new("h", "/a/b.html", 1.0);
     let woven = woven.push("<p>Several wonderful gardens flourish beside quiet rivers.</p>");
     assert!(woven.contains("<a "), "{woven}");
     let page = head + &side + &tail + &woven;
@@ -94,15 +95,14 @@ fn frame_links_the_stylesheet_and_is_balanced() {
 }
 
 /// A related title or concept that fails the topic gate never reaches the page (as a link or
-/// any text), the page's lists, or the site's titles. A war page's lists reliably name some.
+/// any text) or the page's lists. A war page's lists reliably name some.
 #[test]
 fn failing_items_never_appear() {
     let slop = crate::topic::tests::slop();
-    let (titles, pool) = (Titles::new(1000), SnippetPool::builtin(100));
     let req = Req::new("GET", "/history/battle-of-hastings.html", "example.com");
     let p = Params { max_tokens: 80, min_tokens: 0, temp: 0.7, top_p: 0.9, seed: 7 };
     let mut html = String::new();
-    let ps = crate::slop::block_on(render_page(slop, "v3", &req, &p, &titles, &pool, 0.12, &crate::slop::NoPause, &mut |s| {
+    let ps = crate::slop::block_on(render_page(slop, "v3", &req, &p, 0.12, &crate::slop::NoPause, &mut |s| {
         html.push_str(s);
         true
     }))
@@ -111,7 +111,6 @@ fn failing_items_never_appear() {
     for d in &ps.dropped {
         assert!(!html.contains(&esc(d)), "{d:?} is on the page");
         assert!(!ps.related.contains(d) && !ps.concepts.contains(d), "{d:?} kept");
-        assert!(!titles.knows(d), "{d:?} stored");
     }
     for t in ps.related.iter().chain(&ps.concepts) {
         assert!(slop.topic_passes(t), "{t:?} kept but fails");

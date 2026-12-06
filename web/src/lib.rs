@@ -13,6 +13,12 @@ fn js_err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
+/// A GET for `path` on `host`, from the page at `referer` (a path) if any; reduced to safe
+/// characters like the server's (`Req::new`).
+fn request(path: &str, host: &str, referer: Option<String>) -> Req {
+    Req::new("GET", path, host).with_referer(referer.as_deref())
+}
+
 #[wasm_bindgen(inline_js = "
 export function next_task() {
   // A macrotask without setTimeout's 4 ms clamp for nested timers. The port is closed after use:
@@ -117,42 +123,48 @@ impl Engine {
         Kind::of(path, "text/html").content_type().to_string()
     }
 
+    /// The topic gate on a request (`Site::admit`), before `procedural`, `chart_info` and
+    /// `generate`: JSON `{"location": "/…"}` (show that page instead; the server answers 302)
+    /// or `{"referer": "/…" | null}`, the referring page to pass to the others (null: none, or its
+    /// title failed the gate). `referer`: the path of the page a link was followed from (the
+    /// browser's `Referer`), if any.
+    pub fn admit(&self, path: &str, host: &str, referer: Option<String>) -> String {
+        let req = request(path, host, referer);
+        match self.site.admit(Kind::of(&req.path, "text/html"), &req) {
+            Ok(r) => serde_json::json!({ "referer": r.referer }).to_string(),
+            Err(to) => serde_json::json!({ "location": to }).to_string(),
+        }
+    }
+
     /// The body for `path` if it is procedural (JSON, chart, icon), else undefined: then
-    /// `generate` it.
-    pub fn procedural(&self, path: &str, host: &str) -> Option<Vec<u8>> {
-        let req = Req::new("GET", path, host);
+    /// `generate` it. `referer`: as `admit` returned it.
+    pub fn procedural(&self, path: &str, host: &str, referer: Option<String>) -> Option<Vec<u8>> {
+        let req = request(path, host, referer);
         self.site.procedural(Kind::of(&req.path, "text/html"), &req).map(|(b, _)| b.to_vec())
     }
 
     /// What the chart at an image `path` shows, for the browser's image view: JSON
     /// `{title, caption, page, names: [{name, url}]}` (`page`: the page the chart is about;
     /// `names`: legend entries or bar categories, each with its page), or undefined for paths
-    /// that aren't charts (the logo). Call it together with `procedural` for the same path: both
-    /// read the same titles, so they describe the same chart.
-    pub fn chart_info(&self, path: &str, host: &str) -> Option<String> {
-        let req = Req::new("GET", path, host);
-        let kind = Kind::of(&req.path, "text/html");
-        // Site::procedural's rule: PNGs named like the logo are the logo; other images are charts.
-        let stem = slopshadowban::titles::path_stem(&req.path);
-        let logo = kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon"));
-        if !matches!(kind, Kind::Png | Kind::Svg) || logo {
-            return None;
-        }
-        let c = slopshadowban::imgslop::chart(&self.site.words, &self.site.titles, &req.host, &req.path);
+    /// that aren't charts (the logo). Same arguments as `procedural`, same chart.
+    pub fn chart_info(&self, path: &str, host: &str, referer: Option<String>) -> Option<String> {
+        let req = request(path, host, referer);
+        let c = self.site.chart(Kind::of(&req.path, "text/html"), &req)?;
         let url = slopshadowban::titles::html_url;
         let names: Vec<_> = c.names().iter().map(|n| serde_json::json!({ "name": n, "url": url(n) })).collect();
         Some(serde_json::json!({ "title": c.title, "caption": c.caption, "page": url(&c.title), "names": names }).to_string())
     }
 
     /// Write the response for `path` with the model (a page, or other text), passing pieces of
-    /// it to `on_chunk(string)` as they are ready. Resolves to a JSON summary; a newer
-    /// `generate` or `cancel` stops this one at its next token (`"stopped": true`).
-    pub fn generate(&self, path: &str, host: &str, seed: f64, on_chunk: js_sys::Function) -> js_sys::Promise {
+    /// it to `on_chunk(string)` as they are ready. `referer`: as `admit` returned it. Resolves to
+    /// a JSON summary; a newer `generate` or `cancel` stops this one at its next token
+    /// (`"stopped": true`).
+    pub fn generate(&self, path: &str, host: &str, referer: Option<String>, seed: f64, on_chunk: js_sys::Function) -> js_sys::Promise {
         let id = self.current.get() + 1;
         self.current.set(id);
         let pause = WebPause { current: self.current.clone(), id, last: Cell::new(js_sys::Date::now()) };
         let site = self.site.clone();
-        let req = Req::new("GET", path, host);
+        let req = request(path, host, referer);
         future_to_promise(async move {
             let kind = Kind::of(&req.path, "text/html");
             let mut sink = |s: &str| on_chunk.call1(&JsValue::NULL, &JsValue::from_str(s)).is_ok();
@@ -162,19 +174,13 @@ impl Engine {
                 "titles": ps.related.len(), "title_tokens": ps.titles.tokens, "title_secs": ps.titles.secs,
                 "concepts": ps.concepts.len(), "concept_tokens": ps.concept_stats.tokens, "concept_secs": ps.concept_stats.secs,
                 "prompt_tokens": ps.article.prompt_tokens, "tokens": ps.article.tokens, "secs": ps.article.secs,
-                "links": ps.links, "dropped": ps.dropped.len(), "gate_secs": ps.gate_secs, "site_titles": site.titles.len(), "pool": site.pool.len(),
+                "links": ps.links, "dropped": ps.dropped.len(), "gate_secs": ps.gate_secs,
                 "stopped": ps.article.disconnected,
             });
             Ok(JsValue::from_str(&summary.to_string()))
         })
     }
 
-    /// Where to send a request for `path` instead (its topic fails the topic gate:
-    /// `Site::redirect`), or undefined. Ask before `procedural` and `generate`.
-    pub fn redirect(&self, path: &str, host: &str) -> Option<String> {
-        let req = Req::new("GET", path, host);
-        self.site.redirect(Kind::of(&req.path, "text/html"), &req).map(String::from)
-    }
 
     /// The topic judge's P(ok) for `title` (`Slop::topic_ok`; agreement check with native).
     pub fn topic_ok(&self, title: &str) -> f32 {

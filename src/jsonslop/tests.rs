@@ -9,13 +9,12 @@ fn valid_and_deterministic() {
         assert_eq!(a, b, "same URL, same document");
         let v: serde_json::Value = serde_json::from_str(&a).expect("valid JSON");
         assert!(v.as_object().unwrap().len() >= 30);
-        let titles = crate::titles::Titles::new(10);
-        let mut r = Rng::new(0);
-        titles.add("Tomato Yields in Small Gardens", &mut r);
-        titles.add("The Delta of Slop Rivers", &mut r);
-        let c = JsonSlop::new(&words, "example.com", path, 16_000).with_titles(&titles).generate();
-        assert_eq!(c, JsonSlop::new(&words, "example.com", path, 16_000).with_titles(&titles).generate());
+        assert!(crate::titles::cast().iter().any(|t| a.contains(&crate::titles::slugify(t))), "links to the cast");
+        // Requested from a page: links back to it, and another document than without.
+        let c = JsonSlop::new(&words, "example.com", path, 16_000).with_context(Some("Tomato Yields in Small Gardens")).generate();
+        assert_eq!(c, JsonSlop::new(&words, "example.com", path, 16_000).with_context(Some("Tomato Yields in Small Gardens")).generate());
         serde_json::from_str::<serde_json::Value>(&c).expect("valid JSON");
-        assert!(c.contains("tomato-yields-in-small-gardens.html") || c.contains("the-delta-of-slop-rivers.html"));
+        assert!(c.contains("tomato-yields-in-small-gardens"), "{path}");
+        assert_ne!(a, c);
     }
 }

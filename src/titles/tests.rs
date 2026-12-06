@@ -18,53 +18,65 @@ fn cleaning() {
     assert_eq!(clean_concept("Certainly! Here are 12 topics:"), None);
 }
 
+
+/// A link's URL gives back the title the link showed, from the URL alone.
 #[test]
 fn urls_round_trip() {
-    let t = Titles::new(10);
-    let mut rng = Rng::new(1);
-    t.add("Garden Design Tips & Pro Tricks for Beginners", &mut rng);
-    t.add("Baking Tips for Success", &mut rng);
-    t.add("Baking Tips for Success", &mut rng);
-    assert_eq!(t.len(), 2, "dedup by slug");
+    for t in [
+        "Garden Design Tips and Pro Tricks for Beginners",
+        "Understanding API Login Flows for Efficiency",
+        "Harvesting Like a Pro: Essential Tools for Success in Gardening",
+        "WordPress Connection: Getting Started",
+        "Choosing an iPhone Case",
+        "Rome",
+    ] {
+        assert_eq!(for_path(&html_url(t)), t, "{}", html_url(t));
+        assert_eq!(for_path(&json_url(t)), t);
+        assert_eq!(for_path(&image_url(t, true)), t);
+    }
     let url = html_url("Garden Design Tips & Pro Tricks for Beginners");
     assert!(url.ends_with("/garden-design-tips-and-pro-tricks-for-beginners.html"), "{url}");
-    assert_eq!(t.for_path(&url), "Garden Design Tips & Pro Tricks for Beginners");
-    assert_eq!(t.for_path(&json_url("Baking Tips for Success")), "Baking Tips for Success");
-    assert_eq!(t.for_path("/blog/how-to-grow-tomatoes-in-pots.html"), "How to Grow Tomatoes in Pots");
-    assert_eq!(t.for_path("/quarterly-financials.html"), "Quarterly Financials");
-    assert_eq!(t.about("baking", &mut rng).as_deref(), Some("Baking Tips for Success"));
-    assert_eq!(t.about("zebra", &mut rng), None);
-    for i in 0..50 {
-        t.add(&format!("Filler Title Number {i}"), &mut rng);
-    }
-    assert_eq!(t.len(), 10, "bounded");
-    assert_eq!(t.for_path(&url), "Garden Design Tips & Pro Tricks for Beginners", "slug index keeps it");
+    assert!(html_url("Understanding API Login Flows").ends_with("/understanding-API-login-flows.html"));
+    assert_eq!(slugify("Tools: A Guide"), "tools--a-guide");
+    // Close, not exact: apostrophes, hyphens and sentence case.
+    assert_eq!(for_path(&html_url("Strengthen Your Dog's Confidence")), "Strengthen Your Dogs Confidence");
+    assert_eq!(for_path(&html_url("Building a High-Quality Starter")), "Building a High Quality Starter");
+    assert_eq!(for_path(&html_url("Growth through creativity")), "Growth Through Creativity");
+    // Paths nobody linked to.
+    assert_eq!(for_path("/blog/how-to-grow-tomatoes-in-pots.html"), "How to Grow Tomatoes in Pots");
+    assert_eq!(for_path("/quarterly-financials.html"), "Quarterly Financials");
+    assert_eq!(for_path("/"), "Home");
+    assert_eq!(for_path("/a--b--.html"), "A: B");
+    assert_eq!(for_path("/wp-login.php"), "How Logging In to WordPress Works");
 }
 
-/// Churn far past both caps: the word index must stay proportional to the list, lookups
-/// must keep finding titles, and the list must never hold the same title twice.
+/// Index pages show a title of the cast, the same one for every request of that host and path.
 #[test]
-fn bounded_under_churn() {
-    let t = Titles::new(50); // slug cap 1000
-    let mut rng = Rng::new(7);
-    let title = |i: usize| format!("Notes on Topic{i} and Common Gardening Words");
-    for i in 0..20_000 {
-        t.add(&title(i), &mut rng);
+fn index_pages_feature_a_cast_title() {
+    let a = page_title("example.com", "/");
+    assert_eq!(a, page_title("example.com", "/"));
+    assert!(cast().contains(&a.as_str()));
+    let many: std::collections::HashSet<String> = (0..40).map(|i| page_title("example.com", &format!("/s{i}/"))).collect();
+    assert!(many.len() > 20, "the cast rotates: {} distinct of 40", many.len());
+    assert_eq!(page_title("example.com", "/blog/tide-pools.html"), "Tide Pools");
+    assert_eq!(page_title("example.com", "/wp-admin/"), "A Tour of the WordPress Dashboard", "a probe is not an index page");
+}
+
+/// The cast: about 100 distinct light titles, each a clean title that round-trips through its
+/// URL and passes the topic gate (it reaches prompts and pages without a runtime check).
+#[test]
+fn the_cast() {
+    let c = cast();
+    assert!((90..=110).contains(&c.len()), "{} titles", c.len());
+    let slugs: std::collections::HashSet<String> = c.iter().map(|t| slugify(t)).collect();
+    assert_eq!(slugs.len(), c.len(), "distinct");
+    let slop = crate::topic::tests::slop();
+    for t in c {
+        assert_eq!(clean_title(t).as_deref(), Some(*t));
+        assert_eq!(for_path(&html_url(t)), *t, "round trip");
+        assert!(slop.topic_passes(t), "{t:?} fails the topic gate");
     }
-    let g = t.inner.lock().unwrap();
-    let entries: usize = g.by_word.values().map(Vec::len).sum();
-    assert!(entries <= 50 * 5, "word index has {entries} entries for a 50-title list");
-    assert!(g.by_slug.len() <= 1000, "slug index has {} entries", g.by_slug.len());
-    drop(g);
-    let hits = (0..200).filter(|_| t.about("gardening", &mut rng).is_some()).count();
-    assert_eq!(hits, 200, "every lookup of a word all titles share finds one");
-    // Re-adding titles still in the list must not duplicate them.
-    let listed: Vec<String> = t.inner.lock().unwrap().list.clone();
-    for s in &listed {
-        t.add(s, &mut rng);
-    }
-    let mut now: Vec<String> = t.inner.lock().unwrap().list.clone();
-    now.sort();
-    now.dedup();
-    assert_eq!(now.len(), 50, "list holds duplicates");
+    let mut rng = Rng::new(1);
+    assert_eq!(cast_about("sourdough", &mut rng), Some("Baking Sourdough Bread at Home"));
+    assert_eq!(cast_about("zebra", &mut rng), None);
 }

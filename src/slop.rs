@@ -84,6 +84,10 @@ pub struct Req {
     pub host: String,
     /// Page title; derived from the path when absent.
     pub title: Option<String>,
+    /// The path of the page this request came from (the `Referer` if it is on this host; in the
+    /// browser build, the page a link was followed from), from the same characters as `path`.
+    /// Its title is used only after it has passed the topic gate (`Site::admit`).
+    pub referer: Option<String>,
 }
 
 /// Keep characters in `ok`; each run of other characters becomes one '-'. At most `max` bytes.
@@ -105,15 +109,39 @@ fn allow(s: &str, ok: impl Fn(char) -> bool, max: usize) -> String {
 impl Req {
     pub fn new(method: &str, path: &str, host: &str) -> Self {
         let method = if !method.is_empty() && method.len() <= 16 && method.bytes().all(|b| b.is_ascii_uppercase()) { method } else { "GET" };
-        let path = allow(path.split('?').next().unwrap_or(""), |c| c.is_ascii_alphanumeric() || "/_.-".contains(c), 200);
+        let path = clean_path(path);
         let host = allow(host, |c| c.is_ascii_alphanumeric() || ".-:".contains(c), 100);
         Req {
             method: method.to_string(),
             path: if path.starts_with('/') { path } else { format!("/{path}") },
             host: if host.is_empty() { "example.com".to_string() } else { host },
             title: None,
+            referer: None,
         }
     }
+
+    /// With the referring page's path, reduced like `path`. None, a path that doesn't start
+    /// with `/`, or this request's own path (a reload): no referer.
+    pub fn with_referer(mut self, path: Option<&str>) -> Self {
+        self.referer = path.map(clean_path).filter(|p| p.starts_with('/') && *p != self.path);
+        self
+    }
+
+    /// With the referring page from a `Referer` header (`http://host/path…`): kept only when
+    /// its host is exactly this request's host, and then only its path.
+    pub fn with_referer_header(self, value: Option<&str>) -> Self {
+        let path = value.and_then(|v| {
+            let rest = v.strip_prefix("https://").or_else(|| v.strip_prefix("http://"))?;
+            let (host, path) = rest.split_at(rest.find('/')?);
+            (host == self.host).then_some(path)
+        });
+        self.with_referer(path)
+    }
+}
+
+/// A URL path without its query or fragment, from the characters `A-Za-z0-9/_.-`.
+fn clean_path(path: &str) -> String {
+    allow(path.split(['?', '#']).next().unwrap_or(""), |c| c.is_ascii_alphanumeric() || "/_.-".contains(c), 200)
 }
 
 pub struct Params {
@@ -225,9 +253,6 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
     })
 }
 
-/// Topic verdicts remembered (`Slop::topic_passes`).
-const VERDICTS: usize = 20_000;
-
 const SPECIAL: [u32; 7] = [0, 1, 2, 4096, 4097, 4098, 4099];
 /// Special tokens other than the two that end generation (`<eos>`, `<|im_end|>`): `<pad>`,
 /// `<bos>`, `<|im_start|>`, `<think>`, `</think>`.
@@ -239,11 +264,10 @@ pub struct Slop {
     /// Whether each token id's text contains '<' or '>' (masked in text-only output).
     angle: Vec<bool>,
     /// The topic judge (`topic`): its probe, and the model state after its prompt's prefix
-    /// (computed at the first check).
+    /// (computed at the first check, the same for every request). Verdicts are not
+    /// remembered: a remembered title would be answered faster the second time.
     probe: crate::topic::Probe,
     topic_prefix: std::sync::OnceLock<State>,
-    /// `topic_passes` verdicts so far: a title is judged once (bots ask again and again).
-    topic_verdicts: std::sync::Mutex<std::collections::HashMap<String, bool>>,
 }
 
 impl Slop {
@@ -254,12 +278,14 @@ impl Slop {
             // Special tokens (<|im_end|> etc.) are not text: never masked here.
             angle.push(!SPECIAL.contains(&id) && (t.contains('<') || t.contains('>')));
         }
-        Ok(Slop { model, tok, angle, probe: crate::topic::Probe::builtin(), topic_prefix: std::sync::OnceLock::new(), topic_verdicts: Default::default() })
+        Ok(Slop { model, tok, angle, probe: crate::topic::Probe::builtin(), topic_prefix: std::sync::OnceLock::new() })
     }
 
     pub fn render(variant: &str, req: &Req, kind: Kind) -> Result<(String, String, bool)> {
         let p = prompt_for(variant, kind).ok_or_else(|| anyhow::anyhow!("no prompt variant {variant:?}"))?;
-        let title = req.title.clone().unwrap_or_else(|| crate::htmlslop::title_from_path(&req.path));
+        let title = req.title.clone().unwrap_or_else(|| crate::titles::for_path(&req.path));
+        // No prompt names the referring page: told "Its readers arrive from the article X", the
+        // model wrote "About Us" about readers arriving from a newsletter (step 21).
         let fill = |t: &str| {
             t.replace("{title}", &title)
                 .replace("{host}", &req.host)
@@ -442,19 +468,9 @@ impl Slop {
     }
 
     /// Whether `title` may appear on the site: no denylist word (checked first: no model time)
-    /// and P(ok) at least `topic::THRESHOLD`. Remembered per title (up to `VERDICTS`, then
-    /// forgotten all at once).
+    /// and P(ok) at least `topic::THRESHOLD`.
     pub fn topic_passes(&self, title: &str) -> bool {
-        if let Some(&v) = self.topic_verdicts.lock().unwrap().get(title) {
-            return v;
-        }
-        let v = crate::topic::denied(title).is_none() && self.topic_ok(title) >= crate::topic::THRESHOLD;
-        let mut m = self.topic_verdicts.lock().unwrap();
-        if m.len() >= VERDICTS {
-            m.clear();
-        }
-        m.insert(title.to_string(), v);
-        v
+        crate::topic::denied(title).is_none() && self.topic_ok(title) >= crate::topic::THRESHOLD
     }
 
     /// Ask the model for titles of pages related to `req.title`; stops after `n` kept ones.

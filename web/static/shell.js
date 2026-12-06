@@ -32,10 +32,11 @@ const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module
 let nextId = 1;
 let current = 0; // id of the request the iframe shows
 let failed = false; // loading the model failed: keep the error on screen
-let viewerUrl = null; // blob URL of the image shown on its own (revoked on the next view)
+let shown = null; // the site path the iframe shows: the referer of its images and links
+// Blob URLs of the images in the document shown (revoked when another is shown). Images are
+// not kept across pages: like the server, the worker answers each request on its own.
+let blobs = [];
 const pending = new Map(); // id -> handler for the worker's messages about it
-const images = new Map(); // site path -> Promise<blob URL>, at most MAX_IMAGES (oldest revoked)
-const MAX_IMAGES = 200;
 // Paths the server answers with a procedural image (slop::Kind::of).
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i;
 
@@ -74,7 +75,9 @@ worker.onmessage = ({ data }) => {
       cssText = t;
       say("");
       console.log(`model ready in ${(data.ms / 1000).toFixed(1)} s`);
-      show(toPath(location.pathname));
+      // Opened from a page of this site (a link opened in a new tab): that page is the referer.
+      const from = document.referrer && new URL(document.referrer);
+      show(toPath(location.pathname), from?.origin === location.origin ? toPath(from.pathname) : undefined);
     }, (e) => say(`Could not load the stylesheet: ${e.message}`));
   } else if (data.type === "error" && !pending.has(data.id)) {
     failed = true;
@@ -87,37 +90,33 @@ worker.onmessage = ({ data }) => {
 /**
  * Ask the worker for `path`; `on` gets its messages (body | start, chunk…, done | error).
  * `nav`: what the iframe will show (stops a page still being written); `image`: only a
- * procedural image will do (never starts the model).
+ * procedural image will do (never starts the model). `referer`: the site path of the page this
+ * request comes from (what a browser would send the server as its Referer), if any.
  */
-function request(path, on, { nav = false, image = false } = {}) {
+function request(path, on, { nav = false, image = false, referer } = {}) {
   const id = nextId++;
   pending.set(id, (m) => {
     if (m.type === "body" || m.type === "done" || m.type === "error" || m.type === "redirect") pending.delete(id);
     on(m);
   });
-  worker.postMessage({ type: "get", id, path, host: HOST, seed: Date.now() * 1000 + (id % 1000), nav, image });
+  worker.postMessage({ type: "get", id, path, host: HOST, referer, seed: Date.now() * 1000 + (id % 1000), nav, image });
   return id;
 }
 
-/** A blob URL for a procedural image (a chart), made once per path. */
+/** A blob URL for a procedural image (a chart) on the page shown, requested from that page. */
 function image(path) {
-  if (!images.has(path)) {
-    const p = new Promise((resolve, reject) => {
-      request(path, (m) => {
-        if (m.type === "body") resolve(URL.createObjectURL(new Blob([m.bytes], { type: m.contentType })));
-        else if (m.type === "error") reject(new Error(m.message));
-        else if (m.type === "redirect") reject(new Error(`${path}: redirected (topic)`));
-      }, { image: true });
-    });
-    p.catch(() => images.delete(path)); // not cached: the next page may try again
-    images.set(path, p);
-    if (images.size > MAX_IMAGES) {
-      const [oldest, q] = images.entries().next().value;
-      images.delete(oldest);
-      q.then((u) => URL.revokeObjectURL(u), () => {});
-    }
-  }
-  return images.get(path);
+  const mine = blobs; // the document this image is for
+  return new Promise((resolve, reject) => {
+    request(path, (m) => {
+      if (m.type === "body") {
+        const u = URL.createObjectURL(new Blob([m.bytes], { type: m.contentType }));
+        if (mine === blobs) mine.push(u);
+        else URL.revokeObjectURL(u); // another page is shown by now
+        resolve(u);
+      } else if (m.type === "error") reject(new Error(m.message));
+      else if (m.type === "redirect") reject(new Error(`${path}: redirected (topic)`));
+    }, { image: true, referer: shown });
+  });
 }
 
 /**
@@ -171,16 +170,18 @@ function navigate(path, hash) {
   const depth = history.state?.depth ?? 0;
   if (toPath(location.pathname) === path) history.replaceState({ depth }, "", url);
   else history.pushState({ depth: depth + 1 }, "", url);
-  show(path);
+  show(path, shown ?? undefined);
 }
 
-function show(path) {
+/** Show the response for `path`, requested from the page at `referer` (a site path) if any. */
+function show(path, referer) {
   const doc = frame.contentDocument;
   doc.open();
   adoptStyle(doc);
   watch(doc);
-  if (viewerUrl) URL.revokeObjectURL(viewerUrl);
-  viewerUrl = null;
+  for (const u of blobs) URL.revokeObjectURL(u);
+  blobs = [];
+  shown = path;
   let kind = null;
   let head = null; // an HTML page's text before "</head>", while incomplete
   current = request(path, (m) => {
@@ -192,7 +193,7 @@ function show(path) {
       // bar nor in the history.
       doc.close();
       history.replaceState(history.state, "", toUrl(m.location));
-      show(m.location);
+      show(m.location, referer);
     } else if (m.type === "body") {
       kind = m.contentType;
       if (kind.startsWith("application/json")) {
@@ -204,8 +205,9 @@ function show(path) {
         // An image on its own: a bar with Back, the chart, what it's from, and its legend
         // entries as links (they are the page's concepts: pages of their own).
         doc.write(imagePage(path, m.info));
-        viewerUrl = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
-        doc.querySelector("img").src = viewerUrl;
+        const u = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
+        blobs.push(u);
+        doc.querySelector("img").src = u;
       }
       document.title = doc.title || path;
       doc.close();
@@ -234,7 +236,7 @@ function show(path) {
       doc.write(`<pre>${esc(m.message)}</pre>`);
       doc.close();
     }
-  }, { nav: true });
+  }, { nav: true, referer });
 }
 
 /**
