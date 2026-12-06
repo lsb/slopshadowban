@@ -23,6 +23,9 @@ browser, as a static website with no server at all.
   login-guessers try on every site (`/wp-login.php`, `/.env`, `/phpmyadmin/`, `/api/login`…)
   get a page with a fixed, boring title instead (`src/probes.rs`): "How Logging In to
   WordPress Works", "Creating a Calm Home Environment", "Getting to Know phpMyAdmin".
+- **It remembers nothing.** Each response depends only on its own request (method, path,
+  `Host`, and the `Referer` when it is a page of the same site), fixed built-in data and
+  the model. Nothing one visitor requests changes what another one gets, or how fast.
 - **It is fast enough to stream.** On an Apple M5 Max with 4 threads, a page starts arriving
   within a millisecond and is complete in about 3–4 seconds. In a browser (one thread,
   WebAssembly) a page with a full article takes about 9 seconds.
@@ -85,7 +88,7 @@ Real outputs from the server, saved as they were sent:
 - [`docs/examples/tide-pools.png`](docs/examples/tide-pools.png) and
   [`.svg`](docs/examples/tide-pools.svg), the chart for that page:
 
-![A line chart titled "Tide Pools" whose series are named after places the page mentions](docs/examples/tide-pools.png)
+![A line chart titled "Tide Pools" with several named series](docs/examples/tide-pools.png)
 
 ## Running the server
 
@@ -110,8 +113,10 @@ cargo run --release --bin convert models/KLM-1.6-Chat i8b128,lm=f16,emb=f16,ng=i
 Useful options: `--threads 4` (model threads), `--max-concurrent 4` (pages generated at once;
 others wait), `--max-tokens 1024` and `--min-tokens 400` (article length). The server logs
 each request with its timings. It uses only the method, the path and the `Host` header of a
-request, each reduced to a small set of safe characters, so nothing a client sends can reach
-the page markup or the model's prompt as instructions.
+request, and the path of the `Referer` header when it names a page on the same host, each
+reduced to a small set of safe characters, so nothing a client sends can reach the page markup
+or the model's prompt as instructions. A referring page whose title fails the topic check is
+ignored.
 
 ## Running it in a browser
 
@@ -157,16 +162,22 @@ A page is made in four steps:
 5. **Code adds the rest:** two charts, the datasets card and the footer.
 
 JSON documents and charts are made by code alone, without the model, in
-milliseconds. They are deterministic for a given URL and use the titles and concepts the site
-has already written, so they link back into the same site. Charts are drawn with
-[plotters](https://crates.io/crates/plotters) and have a blue-noise background texture.
-Pages are styled with an unmodified copy of [Bootstrap](https://getbootstrap.com) 5.3.9.
-The only CSS of our own is about 330 bytes of CSS grid that places the sidebar beside the
-article (`LAYOUT_CSS` in `src/htmlslop.rs`). The stylesheet sits at a content-hashed path,
-so it can be cached indefinitely.
+milliseconds. They are deterministic for a given URL and referring page: a chart or JSON
+document requested from a page uses that page's title (its words name the chart's series; the
+JSON links back to it). Charts are drawn with [plotters](https://crates.io/crates/plotters)
+and have a blue-noise background texture. Pages are styled with an unmodified copy of
+[Bootstrap](https://getbootstrap.com) 5.3.9. The only CSS of our own is about 330 bytes of
+CSS grid that places the sidebar beside the article (`LAYOUT_CSS` in `src/htmlslop.rs`). The
+stylesheet sits at a content-hashed path, so it can be cached indefinitely.
+
+The site keeps no record of what it has served. A page's title comes from its URL alone (the
+URL spells the title, so a link's text and the page it opens agree). Where there is no title
+to go on (the home page and other index pages, which show a featured article) or a link list
+needs more targets, the site draws from a fixed cast of about 100 light titles
+(`assets/defaults.txt`), chosen from the request.
 
 The server and the browser build share all of this code (`src/site.rs`), so they serve the
-same site; for the same URL they return byte-identical JSON and charts.
+same site; for the same URL and referring page they return byte-identical JSON and charts.
 
 ## Performance
 
