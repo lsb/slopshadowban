@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 14)
+## Current state (updated 2026-12-06, after step 15)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -32,6 +32,9 @@ step 6). KL vs f32 0.00075.
   one of a linked concept. `/favicon.ico`, `apple-touch-icon*.png`: a logo drawn at startup.
   `.jpg/.gif/.webp` get the PNG chart.
 - Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
+
+**Look** (step 15): stock Bootstrap 5.3.9 (no CSS of our own), linked at a content-hashed
+path that both the server and the static site serve.
 
 **Browser build** (step 14): the same site as a static site, no server. `site::Site` (request
 dispatch) is shared by the server and the browser; `web/` (crate `slopweb`, wasm-bindgen)
@@ -1082,3 +1085,66 @@ Left (each next cut < ~20 KB brotli): our crate 239 KB, core generics 153 KB, tt
 (CFF/variable-font code we don't call; removing needs ab_glyph without std → libm, could
 change pixels), plotters ~77 KB, png/deflate ~47 KB, serde_json 44 KB, panic machinery ~38 KB
 (nightly `panic_immediate_abort`). The 104 MB model is ~300× the wasm.
+
+## 2026-12-06 — Step 15: Styled pages (stock Bootstrap 5.3.9), for the server and the static site
+
+**Goal (user):** "more flair and panache": try the U.S. Web Design System dropped in without
+CSS changes; if that doesn't work, Bootstrap, adding its classes as the pages are built.
+(A subagent; cherry-picked from its branch and re-checked here.)
+
+**USWDS 3.14.0 — not used.** Tried on a real page with class names only (header, nav,
+breadcrumb, grid, `usa-prose`, sidenav, footer; never the government banner, identifier,
+seals or `.gov` wording: machine-written pages must not pass as a government site):
+- narrow screens: `.usa-nav` is `display:none` below the breakpoint and only `uswds.js`
+  (79 KB) opens it ("MENU" did nothing, checked);
+- woven article links stay browser-default blue unless each carries `.usa-link` (changing
+  the link weaver's output);
+- `uswds.min.css` 527 KB (40 KB brotli) with 18 `@font-face` (`../fonts/`) and 72
+  `url(../img/…)`: a fonts/ and img/ tree (5.2 + 9.9 MB in the dist) must be served beside it
+  (one page loaded 3 woff2 + 2 icons), which a content-hashed CSS name doesn't cover;
+- the look (Merriweather + Source Sans + USWDS blue) reads as a federal site even without the
+  banner.
+
+**Bootstrap 5.3.9, stock** (`assets/bootstrap/bootstrap.min.css`, unmodified, identical to
+the jsDelivr copy; MIT license file beside it): every `url()` is a `data:` URI and it uses
+system fonts, so nothing else to serve and no JS; 232 KB raw, 31 KB gzip, 23 KB brotli. No
+CSS of our own.
+
+**Delivery:** a linked file at a content-hashed path, `htmlslop::STYLESHEET` =
+`/_app/css/bootstrap-5.3.9.b2669060c73dc5c8.min.css` (FNV-1a of the file; a test checks name vs
+content). The server answers that path itself (`text/css`, `immutable`; bytes in the server
+binary only, not the wasm); `web/site.mjs` copies it to that path in `dist/`; `shell.js` holds
+a page's text until `</head>` and rewrites the `<link href>` under a sub-path (`fix()` runs
+after insertion: too late for a stylesheet).
+
+| option | per page | once |
+|---|---|---|
+| inline `<style>` | +232 KB raw (≈13× a 12–21 KB page; the server doesn't compress) | — |
+| linked file (chosen) | +7.4 KB raw markup (+0.9 KB gzip): e.g. 17,376 → 24,255 B | 232 KB raw / 23 KB brotli, then cached |
+
+**Markup** (`src/htmlslop.rs`; `MdRenderer` and `LinkWeaver` untouched, RNG use in the same
+order): viewport meta; dark navbar with the logo and host (links scroll sideways on narrow
+screens: no JS toggler); Bootstrap breadcrumb with the current page; the article as a card in
+`col-lg-8` with a `display-5` h1, figures (`figure`, `img-fluid`, captions), "See also" as
+outline pills at the article's end (moved from the sidebar); sidebar cards (Popular as a
+numbered list group, Datasets with "JSON" badges, "From around the site" snippets); dark
+footer with four link columns. The browser shell's JSON and text views use the same
+stylesheet (cards).
+
+**Checks** (re-run here on main): slopbench, same seeds, vs the step-14 baseline: article
+tokens, title tokens, related titles and JSON links identical on all 6 pages; links +1 each
+(the stylesheet `<link href>` counts as an href); the 4 JSON documents byte-identical. 30
+native tests (2 new: stylesheet name = content hash; frame links the stylesheet and is
+balanced); `apitest.mjs` ALL OK (pinned hashes unchanged); wasm 1.18 MB (+1 KB). Safari (the
+agent; screenshots in `docs/screenshots/`): server and static site, `/` and `/slop/`, desktop
+and narrow; no console errors; no requests outside the expected paths.
+
+Bugs found on the way (fixed): `serve.mjs` sent `.css` as `application/octet-stream` (Safari
+ignored the stylesheet; hosts must send `text/css`, now in web/README.md); the logo `<img>`
+was eager and reached the static host before `fix()` (now `loading="lazy"`); the navbar
+overflowed at narrow widths (`flex-wrap`).
+
+Open: the stock CSS ends with `sourceMappingURL=bootstrap.min.css.map`, so with devtools open
+the server would send that path to the model; the server doesn't compress (first visit:
+232 KB of CSS); `serve.mjs` sends no cache headers (Safari refetched the CSS per page; real
+hosts and the server cache it).
