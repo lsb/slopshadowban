@@ -14,7 +14,9 @@ fn argmax_suppressed(l: &[f32]) -> u32 {
 }
 
 fn main() -> Result<()> {
-    // usage: check [model_dir] [golden_dir] [format]
+    // usage: check [model_dir] [golden_dir] [format] [dump_dir]
+    // dump_dir: write each prompt's prefill logits ({name}.logits.bin, f32 LE) and greedy ids
+    // ({name}.greedy.json), the reference for the browser build's check (web/check.mjs).
     let args: Vec<String> = std::env::args().collect();
     let dir = std::path::PathBuf::from(args.get(1).map(String::as_str).unwrap_or("models/KLM-1.6"));
     let gdir = args.get(2).cloned().unwrap_or("golden".into());
@@ -65,6 +67,11 @@ fn main() -> Result<()> {
         }
         let dt = t0.elapsed();
         let same = out == greedy;
+        if let Some(d) = args.get(4) {
+            std::fs::create_dir_all(d)?;
+            std::fs::write(format!("{d}/{name}.logits.bin"), logits.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+            std::fs::write(format!("{d}/{name}.greedy.json"), serde_json::to_string(&out)?)?;
+        }
         ok &= tok_ok && maxdiff < 1e-2 && chunk_diff < 1e-2 && same;
         println!(
             "{name}: tokenizer {} | prefill {} tok {:?} maxdiff {:.2e} | chunked maxdiff {:.2e} | greedy {} ({:.1} ms/tok)",

@@ -511,13 +511,9 @@ pub fn quantize_i8(x: &[f32], block: usize, q: &mut [i8], scale: &mut [f32]) {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
 static HAS_DOTPROD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("dotprod") && std::env::var_os("KLM_NO_SDOT").is_none()
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    false
+    std::arch::is_aarch64_feature_detected!("dotprod") && std::env::var_os("KLM_NO_SDOT").is_none()
 });
 
 /// Like `quantize_i8`, but the scale is rounded to f16 first and values quantized against the

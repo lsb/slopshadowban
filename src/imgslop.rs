@@ -4,8 +4,8 @@
 //! Like the JSON, charts come from code, not the model, and like links they are about something:
 //! `/images/{slug}.png` is the chart of the page that slug names, titled with that page's title,
 //! its series/groups/categories named after that page's concepts. Generation makes a `Chart`
-//! (plain data); `plotters` draws it (PNG via its bitmap backend with an embedded DejaVu Sans
-//! Condensed, or SVG). Background and plot panel are dithered with blue noise (a 64x64
+//! (plain data); `plotters` draws it (PNG via its bitmap backend, or SVG), with text measured and
+//! rasterized by ab_glyph from an embedded DejaVu Sans Condensed. Background and plot panel are dithered with blue noise (a 64x64
 //! void-and-cluster tile, offset per URL).
 
 use crate::jsonslop::{Rng, Words, hash};
@@ -39,17 +39,18 @@ const FONT: &str = "sans-serif";
 
 const TTF: &[u8] = include_bytes!("../assets/fonts/DejaVuSansCondensed.ttf");
 
-fn fonts() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| assert!(plotters::style::register_font(FONT, FontStyle::Normal, TTF).is_ok(), "font"));
+/// A backend with our own text measuring (both formats) and drawing (`raster`: PNG). plotters
+/// asks its font only through these two calls (and `MultiLineText`, unused here), so its own
+/// font code is never used: its ab_glyph text drops each glyph's left bearing ("2 01 3") and
+/// rounds each glyph's vertical offset separately (step 12), and in the browser build it
+/// measures text with the DOM, which a Web Worker doesn't have (step 14). Glyphs are placed by
+/// ab_glyph's own layout (bearings, kerning) and rounded once per pixel. Everything else is
+/// passed through.
+struct Px<B> {
+    inner: B,
+    /// Draw text as pixels (bitmap); else pass `draw_text` through (SVG `<text>`).
+    raster: bool,
 }
-
-/// The bitmap backend with our own text drawing. plotters 0.3.7's ab_glyph text drops each
-/// glyph's left bearing (a "1" or "." sits at the left of its advance: "2 01 3") and rounds each
-/// glyph's vertical offset separately (a "." 1 px off at 12 px); seen in step 12. Here glyphs
-/// are placed by ab_glyph's own layout (bearings, kerning) and rounded once per pixel.
-/// Everything else is passed through.
-struct Px<'a>(BitMapBackend<'a>);
 
 mod px_impl {
     use super::Px;
@@ -79,45 +80,48 @@ mod px_impl {
         (out, x, f.ascent() - f.descent())
     }
 
-    type R<'a> = Result<(), DrawingErrorKind<<BitMapBackend<'a> as DrawingBackend>::ErrorType>>;
+    type R<B> = Result<(), DrawingErrorKind<<B as DrawingBackend>::ErrorType>>;
 
-    impl<'a> DrawingBackend for Px<'a> {
-        type ErrorType = <BitMapBackend<'a> as DrawingBackend>::ErrorType;
+    impl<B: DrawingBackend> DrawingBackend for Px<B> {
+        type ErrorType = B::ErrorType;
         fn get_size(&self) -> (u32, u32) {
-            self.0.get_size()
+            self.inner.get_size()
         }
-        fn ensure_prepared(&mut self) -> R<'a> {
-            self.0.ensure_prepared()
+        fn ensure_prepared(&mut self) -> R<B> {
+            self.inner.ensure_prepared()
         }
-        fn present(&mut self) -> R<'a> {
-            self.0.present()
+        fn present(&mut self) -> R<B> {
+            self.inner.present()
         }
-        fn draw_pixel(&mut self, p: BackendCoord, c: BackendColor) -> R<'a> {
-            self.0.draw_pixel(p, c)
+        fn draw_pixel(&mut self, p: BackendCoord, c: BackendColor) -> R<B> {
+            self.inner.draw_pixel(p, c)
         }
-        fn draw_line<S: BackendStyle>(&mut self, a: BackendCoord, b: BackendCoord, s: &S) -> R<'a> {
-            self.0.draw_line(a, b, s)
+        fn draw_line<S: BackendStyle>(&mut self, a: BackendCoord, b: BackendCoord, s: &S) -> R<B> {
+            self.inner.draw_line(a, b, s)
         }
-        fn draw_rect<S: BackendStyle>(&mut self, a: BackendCoord, b: BackendCoord, s: &S, fill: bool) -> R<'a> {
-            self.0.draw_rect(a, b, s, fill)
+        fn draw_rect<S: BackendStyle>(&mut self, a: BackendCoord, b: BackendCoord, s: &S, fill: bool) -> R<B> {
+            self.inner.draw_rect(a, b, s, fill)
         }
-        fn draw_path<S: BackendStyle, I: IntoIterator<Item = BackendCoord>>(&mut self, p: I, s: &S) -> R<'a> {
-            self.0.draw_path(p, s)
+        fn draw_path<S: BackendStyle, I: IntoIterator<Item = BackendCoord>>(&mut self, p: I, s: &S) -> R<B> {
+            self.inner.draw_path(p, s)
         }
-        fn draw_circle<S: BackendStyle>(&mut self, c: BackendCoord, r: u32, s: &S, fill: bool) -> R<'a> {
-            self.0.draw_circle(c, r, s, fill)
+        fn draw_circle<S: BackendStyle>(&mut self, c: BackendCoord, r: u32, s: &S, fill: bool) -> R<B> {
+            self.inner.draw_circle(c, r, s, fill)
         }
-        fn fill_polygon<S: BackendStyle, I: IntoIterator<Item = BackendCoord>>(&mut self, v: I, s: &S) -> R<'a> {
-            self.0.fill_polygon(v, s)
+        fn fill_polygon<S: BackendStyle, I: IntoIterator<Item = BackendCoord>>(&mut self, v: I, s: &S) -> R<B> {
+            self.inner.fill_polygon(v, s)
         }
-        fn blit_bitmap(&mut self, p: BackendCoord, wh: (u32, u32), src: &[u8]) -> R<'a> {
-            self.0.blit_bitmap(p, wh, src)
+        fn blit_bitmap(&mut self, p: BackendCoord, wh: (u32, u32), src: &[u8]) -> R<B> {
+            self.inner.blit_bitmap(p, wh, src)
         }
         fn estimate_text_size<S: BackendTextStyle>(&self, text: &str, s: &S) -> Result<(u32, u32), DrawingErrorKind<Self::ErrorType>> {
             let (_, w, h) = layout(text, s.size());
             Ok((w.ceil() as u32, h.ceil() as u32))
         }
-        fn draw_text<S: BackendTextStyle>(&mut self, text: &str, s: &S, pos: BackendCoord) -> R<'a> {
+        fn draw_text<S: BackendTextStyle>(&mut self, text: &str, s: &S, pos: BackendCoord) -> R<B> {
+            if !self.raster {
+                return self.inner.draw_text(text, s, pos);
+            }
             let color = s.color();
             let (glyphs, w, h) = layout(text, s.size());
             let dx = match s.anchor().h_pos {
@@ -131,7 +135,7 @@ mod px_impl {
                 VPos::Bottom => -h,
             };
             let trans = s.transform();
-            let (bw, bh) = self.0.get_size();
+            let (bw, bh) = self.inner.get_size();
             for g in glyphs {
                 let Some(o) = font().outline_glyph(g) else { continue };
                 let b = o.px_bounds();
@@ -142,7 +146,7 @@ mod px_impl {
                     let (tx, ty) = trans.transform(lx, ly);
                     let (ax, ay) = (pos.0 + tx, pos.1 + ty);
                     if cov > 0.0 && ax >= 0 && ay >= 0 && (ax as u32) < bw && (ay as u32) < bh {
-                        self.0.draw_pixel((ax, ay), BackendColor { alpha: color.alpha * cov.min(1.0) as f64, rgb: color.rgb })?;
+                        self.inner.draw_pixel((ax, ay), BackendColor { alpha: color.alpha * cov.min(1.0) as f64, rgb: color.rgb })?;
                     }
                 }
             }
@@ -626,11 +630,10 @@ fn dotted(base: RGBColor) -> [u8; 3] {
 /// Measured (step 12, 20 charts, end to end): 34 KB in 9.8 ms (18 KB, 4.6 ms without noise);
 /// RGB with noise was 458 KB with "Fast" or 67 KB with "Balanced" (step 12).
 pub fn render_png(c: &Chart) -> Vec<u8> {
-    fonts();
     let (w, h) = (W as usize, H as usize);
     let mut buf = vec![0u8; w * h * 3];
     {
-        let root = Px(BitMapBackend::with_buffer(&mut buf, (W, H))).into_drawing_area();
+        let root = Px { inner: BitMapBackend::with_buffer(&mut buf, (W, H)), raster: true }.into_drawing_area();
         draw(c, &root).expect("draw chart");
         root.present().expect("present");
     }
@@ -659,10 +662,9 @@ pub fn render_png(c: &Chart) -> Vec<u8> {
 }
 
 pub fn render_svg(c: &Chart) -> String {
-    fonts();
     let mut s = String::new();
     {
-        let root = SVGBackend::with_string(&mut s, (W, H)).into_drawing_area();
+        let root = Px { inner: SVGBackend::with_string(&mut s, (W, H)), raster: false }.into_drawing_area();
         draw(c, &root).expect("draw chart");
         root.present().expect("present");
     }

@@ -3,7 +3,7 @@
 use crate::model::{EOS, Model, State};
 use crate::sample::{IM_END, REAL_VOCAB, Sampler};
 use anyhow::Result;
-use std::time::Instant;
+use web_time::Instant; // std::time::Instant panics in the browser
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

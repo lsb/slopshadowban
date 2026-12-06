@@ -810,3 +810,61 @@ contain image links: 13 in one `/data/…json`).
   four are in commit 37c2663.
 - Check: same 21 tests pass (0 ignored now), release build without warnings.
 
+
+---
+
+## 2026-12-06 — Step 14: The site in the browser (static site, model in wasm)
+
+**Goal (user):** a static site that runs the model in the browser (WASM/WebGPU); all links
+work without reloading the ~100 MB model; JSON links work (shown plainly, links in blue).
+
+**Plan, and why:**
+1. **wasm on CPU first, not WebGPU.** wasm reuses the Rust port that matches PyTorch, and the
+   same golden check can run on it (in Node). Decoding at 99M int8 weights is bound by memory
+   bandwidth; WebGPU would mean rewriting every kernel (GDN-2, attention-residual mixing,
+   n-gram lookups) in WGSL, with ~250 small dispatches per token. Measure wasm ms/token
+   first; WebGPU only if that is too slow.
+2. A single-page shell; the model in a Web Worker; pages streamed into an iframe with
+   `document.write` (the browser parses the same HTML the server sends); link clicks
+   intercepted + `pushState`; `404.html` = the shell, for deep links and reloads.
+3. Cancellation: a synchronous generation loop in a worker can't hear "the user clicked
+   another link". Plan: make `respond`/`render_page` `async` with a yield point per token
+   (the compiler writes the state machine; the server drives it with `block_on`); output
+   must stay byte-identical (slopbench, same seeds).
+
+### 14a. The library compiles to wasm32; the golden check runs on it
+
+Changes (native output unchanged: 20 chart PNG/SVGs, favicon, touch icon and 2 JSON documents
+byte-identical to HEAD; 21 tests pass; `check` f32 ALL OK):
+- Cargo: axum/tokio/memmap2 native-only; tokenizers' `unstable_wasm` feature and getrandom's
+  JS backend on wasm (`.cargo/config.toml`: getrandom cfg, `+simd128`); rayon stays (rayon-core
+  runs on the calling thread when it can't spawn); `web-time` for `Instant` (std's panics in
+  the browser).
+- plotters measured text with the DOM on wasm (`web.rs`: `window().document()`; a worker has
+  neither). It only asks its font through the backend's `estimate_text_size`/`draw_text`, so
+  `Px` now wraps any backend: our ab_glyph layout measures text for SVG too and draws it for
+  PNG; `register_font` and plotters' `ab_glyph` feature are gone. Output identical (above).
+- `model::Backing`: weights either memory-mapped (native) or in an aligned in-memory buffer;
+  `Model::from_packed(config, bytes)`, `Model::from_f32(config, bytes, spec)`.
+- `web/` (crate `slopweb`, cdylib, wasm-bindgen 0.2.130): `ModelBytes` (JS writes the file
+  into wasm memory in place) and `Engine` (forward/encode, for now). `web/build.sh` →
+  `web/pkg/` (3.0 MB wasm). `check DIR GOLDEN FILE DUMP_DIR` now dumps native logits.
+- `web/check.mjs` (new; why: the browser build needs the same proof as the native port):
+  the golden check in Node on the wasm build.
+
+Results (Node 26, M5 Max, one thread, the scalar fallback kernels, no SIMD yet):
+
+| model | max \|Δlogit\| vs golden | greedy vs golden | KL vs golden: chat / colors / eos_reset / http | decode |
+|---|---|---|---|---|
+| f32, native (`check`) | 1.2e-4 | 4/4 | — | 4.4–5.4 ms/tok (4 thr.) |
+| f32, wasm | 1.5e-4 | 4/4 | — | 151–167 ms/tok |
+| int8 packed, native sdot | 0.37–1.8 | 2/4 | 2.79e-3 / 4.50e-4 / 5.76e-4 / 1.36e-3 | 2.2–2.3 ms/tok (4 thr.) |
+| int8 packed, native generic (`KLM_NO_SDOT`) | 0.41–1.8 | 2/4 | 3.16e-3 / 7.63e-4 / 5.87e-4 / 1.22e-3 | 2.6–3.3 ms/tok |
+| int8 packed, wasm | 0.50–1.7 | 2/4 | 3.11e-3 / 5.07e-4 / 5.37e-4 / 1.45e-3 | 18–21 ms/tok |
+
+- The wasm f32 build matches PyTorch as closely as native does: the port is right on wasm.
+- int8: wasm vs native logits differ by up to 0.92, but so do native sdot vs native generic
+  (up to 1.07, from position 0–2 on): int8 activation rounding turns float summation-order and
+  libm (`exp`) differences into whole-step rounding flips. KL vs golden is the same for all
+  three builds within that spread, so `check.mjs` judges int8 by KL (wasm < 2× native + 1e-3).
+- Load: 47–56 ms for the int8 file already in memory (views in place).

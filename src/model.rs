@@ -18,6 +18,7 @@ struct SendPtr(*mut f32);
 unsafe impl Send for SendPtr {}
 unsafe impl Sync for SendPtr {}
 use safetensors::{Dtype, SafeTensors};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 pub const VOCAB: usize = 4160;
@@ -102,17 +103,61 @@ pub struct Model {
     rope_scale: f32,
     /// Context length the model was trained for (2048 base, 32768 chat).
     pub max_context: usize,
-    /// Memory map the weights may borrow from; must outlive them (it is dropped with the model).
-    _map: memmap2::Mmap,
+    /// Bytes the weights may borrow from; must outlive them (it is dropped with the model).
+    _backing: Backing,
 }
 
-/// Memory-map a safetensors file. The 'static lifetime is a promise kept by `Model`, which
-/// owns the map for as long as any weight borrowed from it.
-fn map_safetensors(path: &Path) -> Result<(memmap2::Mmap, SafeTensors<'static>)> {
+/// The bytes of a weights file: memory-mapped (native) or read into memory (the browser
+/// build, which has no files to map).
+pub enum Backing {
+    #[cfg(not(target_arch = "wasm32"))]
+    Map(memmap2::Mmap),
+    /// u64 words, so views of every dtype in it can be aligned; the byte length.
+    Owned(Vec<u64>, usize),
+}
+
+impl Backing {
+    /// A zeroed buffer of `len` bytes, to be filled through `bytes_mut`.
+    pub fn zeroed(len: usize) -> Self {
+        Backing::Owned(vec![0u64; len.div_ceil(8)], len)
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backing::Map(_) => &mut [],
+            Backing::Owned(w, n) => unsafe { std::slice::from_raw_parts_mut(w.as_mut_ptr() as *mut u8, *n) },
+        }
+    }
+
+    /// The 'static lifetime is a promise kept by `Model`, which owns the backing for as long
+    /// as any weight borrowed from it.
+    fn bytes(&self) -> &'static [u8] {
+        let (p, n) = match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backing::Map(m) => (m.as_ptr(), m.len()),
+            Backing::Owned(w, n) => (w.as_ptr() as *const u8, *n),
+        };
+        unsafe { std::slice::from_raw_parts(p, n) }
+    }
+
+    fn safetensors(&self) -> Result<SafeTensors<'static>> {
+        Ok(SafeTensors::deserialize(self.bytes())?)
+    }
+}
+
+/// Memory-map a safetensors file.
+#[cfg(not(target_arch = "wasm32"))]
+fn map_safetensors(path: &Path) -> Result<(Backing, SafeTensors<'static>)> {
     let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let map = unsafe { memmap2::Mmap::map(&file)? };
-    let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(map.as_ptr(), map.len()) };
-    Ok((map, SafeTensors::deserialize(bytes)?))
+    let map = Backing::Map(unsafe { memmap2::Mmap::map(&file)? });
+    let st = map.safetensors()?;
+    Ok((map, st))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_config(dir: &Path) -> Result<String> {
+    std::fs::read_to_string(dir.join("config.json")).with_context(|| format!("read {}/config.json", dir.display()))
 }
 
 enum LayerState {
@@ -322,26 +367,42 @@ impl Weights {
 impl Model {
     /// Load from a Hugging Face model directory (config.json + model.safetensors), quantizing
     /// per `spec`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load(dir: &Path, spec: QuantSpec) -> Result<Self> {
-        let (map, st) = map_safetensors(&dir.join("model.safetensors"))?;
-        Self::build(dir, Weights::F32(st, spec), map)
+        let (map, _) = map_safetensors(&dir.join("model.safetensors"))?;
+        Self::from_f32(&read_config(dir)?, map, spec)
+    }
+
+    /// The original f32 checkpoint from its bytes and config.json's text, quantized per `spec`.
+    pub fn from_f32(config: &str, backing: Backing, spec: QuantSpec) -> Result<Self> {
+        let st = backing.safetensors()?;
+        Self::build(config, Weights::F32(st, spec), backing)
     }
 
     /// Load a file written by `convert`, viewing its weights in place. config.json is read
     /// from the same directory.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_packed(path: &Path) -> Result<Self> {
-        let (map, st) = map_safetensors(path)?;
-        let meta = SafeTensors::read_metadata(&map[..])?.1;
+        let (map, _) = map_safetensors(path)?;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        Self::from_packed(&read_config(dir)?, map).with_context(|| path.display().to_string())
+    }
+
+    /// A packed model (written by `convert`) from its bytes and config.json's text, viewing
+    /// the weights in place.
+    pub fn from_packed(config: &str, backing: Backing) -> Result<Self> {
+        let meta = SafeTensors::read_metadata(backing.bytes())?.1;
         let fmt = meta.metadata().as_ref().and_then(|m| m.get("klm.format").cloned());
         if fmt.as_deref() != Some(PACKED_FORMAT) {
-            bail!("{}: not a {PACKED_FORMAT} file (klm.format = {fmt:?})", path.display());
+            bail!("not a {PACKED_FORMAT} file (klm.format = {fmt:?})");
         }
-        let dir = path.parent().unwrap_or(Path::new("."));
-        Self::build(dir, Weights::Packed(st), map)
+        let st = backing.safetensors()?;
+        Self::build(config, Weights::Packed(st), backing)
     }
 
     /// `--format` argument of the binaries: a spec like "i8b128,lm=f16,emb=f16,ng=i8", or the
     /// path of a packed `.safetensors` file.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(dir: &Path, format: &str) -> Result<Self> {
         if format.ends_with(".safetensors") {
             Self::load_packed(Path::new(format))
@@ -365,8 +426,8 @@ impl Model {
         ok
     }
 
-    fn build(dir: &Path, w: Weights, map: memmap2::Mmap) -> Result<Self> {
-        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json"))?)?;
+    fn build(config: &str, w: Weights, backing: Backing) -> Result<Self> {
+        let cfg: serde_json::Value = serde_json::from_str(config)?;
         let num = |k: &str, d: f64| cfg.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
         for (k, want) in [("hidden_size", DIM), ("num_hidden_layers", LAYERS), ("vocab_size", VOCAB),
                           ("intermediate_size", FFN), ("attention_every", 4)] {
@@ -451,7 +512,7 @@ impl Model {
             rope_freqs,
             rope_scale,
             max_context: num("max_position_embeddings", 2048.0) as usize,
-            _map: map,
+            _backing: backing,
         })
     }
 
