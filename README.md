@@ -7,7 +7,7 @@ It is built as a *tarpit*: a site for unwanted crawlers and scrapers that they c
 forever without reaching anything real. The same site also runs entirely inside a web
 browser, as a static website with no server at all.
 
-![An article page: navigation bar, breadcrumbs, a machine-written article with links woven into the text, and a "Popular" sidebar](docs/screenshots/page-top.png)
+![An article page about tide pools: a dark navigation bar, breadcrumbs, the title, an opening paragraph with links woven into it, and a "Related articles" card beside it](docs/screenshots/page-top.png)
 
 ## In brief
 
@@ -45,16 +45,34 @@ browser, as a static website with no server at all.
 
 ## What a visitor sees
 
-A page is a long article in the style of a content site: an introduction, sections with
-headings, lists, two charts with captions, a "See also" list, a sidebar of popular pages and
-datasets, and a footer with two dozen more links. A typical page has about 100 internal
-links, of which about 20 point to JSON documents. Pages, JSON and charts are linked to each
-other, so a crawler that follows links never runs out.
+A page looks like an article on an ordinary content site, styled with stock
+[Bootstrap](https://getbootstrap.com): a dark navigation bar, breadcrumbs, and the article
+in a white card. The article is long, with sections, headings, lists and two charts with
+captions. Beside it is a sidebar of cards:
+- "Related articles", a numbered list;
+- "See also", short topics shown as pill-shaped links;
+- "Datasets", links to JSON documents marked with a green badge.
+
+A footer adds two dozen more links. A typical page has about 100 internal links, of which
+about 20 point to JSON documents. Pages, JSON and charts are linked to each other, so a
+crawler that follows links never runs out.
+
+The page streams in the order a reader looks at it. The opening paragraph comes first, then
+the sidebar's links arrive beside it while the model writes the rest of the article below.
+A CSS grid holds each part in place from the start, so nothing already shown moves. On a
+phone, the parts stack in the same order.
 
 | | |
 |---|---|
+| ![The sidebar's "See also" card, with topics as pill-shaped links, and a "Datasets" card with green JSON badges, beside the article](docs/screenshots/page-sidebar.png) | ![A chart opened on its own in the browser: a Back button, the chart, and a caption linking to the page it came from](docs/screenshots/chart-view.png) |
+| The sidebar further down a page | A chart opened on its own (browser version) |
 | ![A machine-written page on a narrow phone-sized screen](docs/screenshots/mobile-top.png) | ![A JSON document shown in the browser, with its links in blue](docs/screenshots/json-view.png) |
 | A page on a phone-sized screen | A JSON document; every quoted path in it is a link |
+
+Paths that vulnerability scanners try get a page that politely misunderstands them. For
+example, `/wp-login.php` gets an earnest explainer:
+
+![A page titled "How Logging In to WordPress Works", served for /wp-login.php](docs/screenshots/scanner-page.png)
 
 Each page links to topics that are related but different: concrete things the article
 mentions (places, foods, objects, events). Following links therefore drifts from subject to
@@ -109,7 +127,9 @@ node web/serve.mjs dist 8000 /
 
 Then open <http://127.0.0.1:8000/>. The first visit downloads the model (104 MB); later
 visits load it from the browser's cache. Following a link does not reload the page, so the
-model stays in memory. [`web/README.md`](web/README.md) explains deployment (for example to S3
+model stays in memory. A progress bar shows the first download. A chart opened on its own
+gets a Back button and links to the page it came from and to the topics in its legend.
+[`web/README.md`](web/README.md) explains deployment (for example to S3
 or under a sub-path) and the browser tests.
 
 ## How it works
@@ -126,17 +146,24 @@ A page is made in four steps:
 
 1. **The frame is sent at once:** header, navigation and breadcrumbs, so the first byte
    leaves within a millisecond.
-2. **The model lists related titles and concepts:** about 12 titles of related articles and
-   12 short names of things the article would mention. These become the page's link targets.
-3. **The model writes the article** in Markdown. Code turns it into HTML as it streams and
-   weaves links into the text; the model never writes markup.
-4. **Code adds the rest:** two charts, "See also", the sidebar and the footer.
+2. **The model writes the opening paragraph** of the article in Markdown. Code turns it into
+   HTML as it streams and weaves links into the text; the model never writes markup.
+3. **The model lists related titles and concepts:** 6 titles of related articles and up to
+   12 short names of things the article would mention. Each is checked by the topic judge
+   and streamed into the sidebar as soon as it is written. These become the page's link
+   targets.
+4. **The model writes the rest of the article.** Generation pauses after step 2 and resumes
+   here, with the same model state.
+5. **Code adds the rest:** two charts, the datasets card and the footer.
 
 JSON documents and charts are made by code alone, without the model, in
 milliseconds. They are deterministic for a given URL and use the titles and concepts the site
 has already written, so they link back into the same site. Charts are drawn with
 [plotters](https://crates.io/crates/plotters) and have a blue-noise background texture.
 Pages are styled with an unmodified copy of [Bootstrap](https://getbootstrap.com) 5.3.9.
+The only CSS of our own is about 330 bytes of CSS grid that places the sidebar beside the
+article (`LAYOUT_CSS` in `src/htmlslop.rs`). The stylesheet sits at a content-hashed path,
+so it can be cached indefinitely.
 
 The server and the browser build share all of this code (`src/site.rs`), so they serve the
 same site; for the same URL they return byte-identical JSON and charts.
