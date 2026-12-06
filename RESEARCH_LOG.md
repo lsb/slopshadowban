@@ -1206,3 +1206,17 @@ per 32 weights); more speed in the browser means threads (SharedArrayBuffer → 
 headers from the host). Native prefill has the same per-token weight reload: a multi-token
 NEON sdot kernel would speed up the server's prompts too. `sample.rs` still uses scalar exp
 over the 4160-entry vocabulary per sampled token.
+
+## 2026-12-06 — Step 17: README and demo assets
+
+`README.md` (new): Wikipedia-style, bottom line first ("In brief"), then what a visitor sees,
+running the server, running it in a browser, how it works, performance, layout, responsible
+use, license and credits. Every number in it is from this log (checked line by line; one
+draft claim, "about forty" footer links, was wrong: it's 4 × 6). `docs/examples/`: a page, its
+chart (PNG and SVG) and a JSON document, saved from the server as sent (host
+`tidepools.example`), read before committing. `docs/screenshots/`: step 15's, minus the
+figures screenshot (its chart legend, written by the model from the Roman-aqueducts page's
+concepts, read "Slaves" over "Cost ($M)": on-topic for the page, a poor showcase); the README
+shows the real chart PNG instead. Current page times used: server ~3.4 s (titles 0.67 s,
+concepts 0.40 s, article 744 tokens 2.28 s); browser 8.7 s for a 1024-token article (Node,
+`apitest.mjs`).

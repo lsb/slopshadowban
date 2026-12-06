@@ -1,0 +1,118 @@
+<svg width="800" height="500" viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">
+<defs><pattern id="bn" patternUnits="userSpaceOnUse" width="64" height="64" patternTransform="translate(-37 -0)"><image width="64" height="64" style="image-rendering:pixelated" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAABlBMVEUAAAAeMlrVEdsuAAAAAnRSTlMAHGKSkXcAAAJMSURBVHichVYLcuwgDLPG9z9zXt9uAEkWLdOZQrBlyZ9Nugr1Xeu/bKCPPk/AT9q8juWGUQde+AJYHDm+BxxQbMuvdbPtrwth958BzAY7FsfE9MWWwEYsF04AVQ44k5hShqRmmbUUZgQVPGhwKAOLZ8auSyTswsBSKGxHaBwJlWs0ww86zythh0iRvauMT88of3cxYaAt+xLPfZJZT86aLa8crCs7+NiW6zovO/cRBtUKUtYs6IJ6zYM83wAqV/kOGnTxIwHpaoEE7ihhIj8o0DTLTVViRbMwo1fKO1f1A9zjEsNhNoYyqGDpoVGzyF+PHqK3ZtR9DHZlnvb4sLhr8/49O6Vv4A766qIlrg5142ndO7dY7KgTLxRA95gXjVhuwtxknipnsvugJD4uTXdO4GG6JQ+mgNNPi2fBqqYe8BBY0zjzYguB1IZ7etJCIIsbOg1Tfpm9QI9Uk3ddkXOqQlKK36uAAO2XzQK0F6qOLrCvRGkkCai6Fs5OnsRbsqUujNQ5YW6IGyL2R9b3+Kg7KTqICtsh/K59zb44+xexx41qVW9oH1edaRx9yIiOxmz76mKvtuIhXRCQHIQ4jGlQa60PTdZYY2LsWVHlogQLarlUMi09M9pG9VL690WnGMUJgVr4ULXK1aw/yhlT3VvGkeIpNTOZZcxelV7g72qqiOLY1xr3Fg4o2qm/A2l9cVkYbyaJSWdKgOXC341gDSpsuH+edUodh8C8FQ6xE0PbxOKeWdBOdHekRtl9MIIqzmgch9cPzeHGB8xHP5t/fSkNFyXB/zwAAAAASUVORK5CYII="/></pattern></defs>
+<rect x="0" y="0" width="800" height="500" opacity="1" fill="#FFFFFF" stroke="none"/>
+<rect x="0" y="0" width="800" height="500" opacity="1" fill="url(#bn)" stroke="none"/>
+<text x="16" y="10" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="19.35483870967742" opacity="1" fill="#22262B">
+Tide Pools
+</text>
+<text x="16" y="42" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#6E747C">
+Figure 21. Energy use, 1977–1993. Estimates. 4 series, n = 260.
+</text>
+<text x="16" y="478" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+Source: tidepools.example census; calculations by the authors.
+</text>
+<rect x="84" y="72" width="510" height="344" opacity="1" fill="#F7F8FA" stroke="none"/>
+<rect x="84" y="72" width="510" height="344" opacity="1" fill="url(#bn)" stroke="none"/>
+<text x="14" y="244" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#22262B" transform="rotate(270, 14, 244)">
+Energy use (kWh)
+</text>
+<text x="339" y="460" dy="-0.5ex" text-anchor="middle" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#22262B">
+Year
+</text>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="115" y1="415" x2="115" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="179" y1="415" x2="179" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="243" y1="415" x2="243" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="306" y1="415" x2="306" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="370" y1="415" x2="370" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="433" y1="415" x2="433" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="497" y1="415" x2="497" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="561" y1="415" x2="561" y2="72"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="84" y1="372" x2="593" y2="372"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="84" y1="318" x2="593" y2="318"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="84" y1="264" x2="593" y2="264"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="84" y1="210" x2="593" y2="210"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="84" y1="156" x2="593" y2="156"/>
+<line opacity="1" stroke="#E2E5EA" stroke-width="1" x1="84" y1="102" x2="593" y2="102"/>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="83,72 83,415 "/>
+<text x="74" y="372" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="78,372 83,372 "/>
+<text x="74" y="318" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+2
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="78,318 83,318 "/>
+<text x="74" y="264" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+3
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="78,264 83,264 "/>
+<text x="74" y="210" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+4
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="78,210 83,210 "/>
+<text x="74" y="156" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+5
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="78,156 83,156 "/>
+<text x="74" y="102" dy="0.5ex" text-anchor="end" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+6
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="78,102 83,102 "/>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="84,416 593,416 "/>
+<text x="115" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1978
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="115,416 115,421 "/>
+<text x="179" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1980
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="179,416 179,421 "/>
+<text x="243" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1982
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="243,416 243,421 "/>
+<text x="306" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1984
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="306,416 306,421 "/>
+<text x="370" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1986
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="370,416 370,421 "/>
+<text x="433" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1988
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="433,416 433,421 "/>
+<text x="497" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1990
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="497,416 497,421 "/>
+<text x="561" y="426" dy="0.76em" text-anchor="middle" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#6E747C">
+1992
+</text>
+<polyline fill="none" opacity="1" stroke="#6E747C" stroke-width="1" points="561,416 561,421 "/>
+<polyline fill="none" opacity="1" stroke="#C23B3B" stroke-width="2" points="84,314 91,308 99,302 107,302 115,307 123,302 131,295 139,299 147,301 155,295 163,290 171,297 179,295 187,295 195,293 203,298 211,300 219,298 227,290 235,293 243,348 251,344 258,342 266,344 274,347 282,346 290,342 298,343 306,342 314,338 322,333 330,339 338,344 346,341 354,337 362,342 370,347 378,345 386,345 394,348 402,349 410,348 418,347 425,350 433,355 441,353 449,351 457,353 465,354 473,350 481,347 489,352 497,356 505,351 513,347 521,349 529,354 537,347 545,345 553,348 561,349 569,347 577,343 585,348 593,349 "/>
+<polyline fill="none" opacity="1" stroke="#2C9C6A" stroke-width="2" points="84,304 91,299 99,308 107,313 115,306 123,301 131,310 139,315 147,307 155,239 163,255 171,266 179,256 187,246 195,257 203,266 211,255 219,245 227,258 235,267 243,256 251,244 258,257 266,268 274,258 282,250 290,264 298,273 306,263 314,255 322,267 330,278 338,267 346,260 354,274 362,283 370,273 378,265 386,276 394,285 402,276 410,268 418,278 425,288 433,278 441,271 449,283 457,290 465,278 473,272 481,284 489,292 497,283 505,276 513,287 521,292 529,283 537,276 545,288 553,295 561,287 569,280 577,289 585,296 593,289 "/>
+<polyline fill="none" opacity="1" stroke="#E07B28" stroke-width="2" points="84,385 91,385 99,388 107,389 115,388 123,389 131,390 139,391 147,389 155,388 163,389 171,390 179,387 187,387 195,387 203,386 211,383 219,385 227,386 235,387 243,396 251,395 258,397 266,396 274,395 282,395 290,396 298,396 306,393 314,392 322,393 330,394 338,394 346,393 354,393 362,394 370,392 378,391 386,392 394,392 402,391 410,391 418,394 425,395 433,393 441,394 449,395 457,396 465,394 473,394 481,396 489,397 497,396 505,396 513,397 521,398 529,397 537,398 545,400 553,399 561,397 569,397 577,397 585,396 593,396 "/>
+<polyline fill="none" opacity="1" stroke="#1F5FA8" stroke-width="2" points="84,91 91,115 99,117 107,102 115,110 123,121 131,108 139,94 147,98 155,123 163,112 171,103 179,118 187,130 195,125 203,111 211,121 219,129 227,112 235,89 243,97 251,108 258,111 266,96 274,94 282,113 290,111 298,103 306,114 314,130 322,121 330,109 338,110 346,129 354,127 362,109 370,114 378,124 386,123 394,112 402,129 410,135 418,120 425,112 433,118 441,125 449,121 457,109 465,120 473,128 481,131 489,127 497,134 505,144 513,143 521,129 529,128 537,148 545,143 553,128 561,136 569,149 577,141 585,127 593,125 "/>
+<circle cx="235" cy="89" r="4" opacity="1" fill="#22262B" stroke="none" stroke-width="1"/>
+<text x="243" y="71" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="9.67741935483871" opacity="1" fill="#22262B">
+Peak 6.24
+</text>
+<polyline fill="none" opacity="1" stroke="#1F5FA8" stroke-width="3" points="612,85 626,85 "/>
+<text x="634" y="78" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#22262B">
+Surface Adventure Museum
+</text>
+<polyline fill="none" opacity="1" stroke="#E07B28" stroke-width="3" points="612,105 626,105 "/>
+<text x="634" y="98" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#22262B">
+Marine Bird Tracking Stat…
+</text>
+<polyline fill="none" opacity="1" stroke="#2C9C6A" stroke-width="3" points="612,125 626,125 "/>
+<text x="634" y="118" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#22262B">
+Tidewater Cafe
+</text>
+<polyline fill="none" opacity="1" stroke="#C23B3B" stroke-width="3" points="612,145 626,145 "/>
+<text x="634" y="138" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="10.483870967741936" opacity="1" fill="#22262B">
+Sea Springs Hike
+</text>
+</svg>
