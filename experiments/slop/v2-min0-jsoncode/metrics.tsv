@@ -1,0 +1,11 @@
+i	path	kind	bytes	tokens	secs	ms_per_tok	links	internal	json_links	words	closed	json_valid	keys	arrays	ints	json_html_links	json_json_links
+0	GET /	HTML	4125	438	1.195	2.73	39	39	10	280	true						
+1	GET /about	HTML	2110	123	0.592	4.81	23	22	7	91	true						
+2	GET /blog/2024/03/how-to-train-your-sourdough-starter.html	HTML	6041	1024	4.163	4.07	47	47	14	461	true						
+3	GET /products/category/garden-tools	HTML	2347	172	0.961	5.59	22	22	8	134	true						
+4	GET /wp-login.php	HTML	3456	428	1.667	3.89	34	34	6	214	true						
+5	GET /history/roman-aqueducts.html	HTML	7161	962	3.850	4.00	59	59	17	510	true						
+6	GET /api/v1/users?page=2	JSON	18389	0	0.000	0.18						true	129	47	1369	54	60
+7	GET /data/weather/stations.json	JSON	25492	0	0.000	0.23						true	176	56	1558	87	96
+8	GET /api/garden/tomato-yields.json	JSON	21080	0	0.000	0.18						true	163	48	1407	64	70
+9	POST /api/login	JSON	21002	0	0.000	0.19						true	169	53	1317	67	72

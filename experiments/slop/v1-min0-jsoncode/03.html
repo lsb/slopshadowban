@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Garden Tools</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 20px; }
+  h1 { color: #2c3e50; }
+  table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+  th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+  th { background-color: #f5f5f5; }
+</style>
+</head>
+<body>
+
+<h1>🌱 Garden Tools</h1>
+
+<table>
+  <thead>
+    <tr>
+      <th>Title</th>
+      <th>Description</th>
+      <th>Pricing</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Crop Fertilizer</td>
+      <td>Balanced fertilizer designed for optimal plant growth and soil health</td>
+      <td>$25</td>
+    </tr>
+    <tr>
+      <td>Watering System</td>
+      <td>DIY drip irrigation system for efficient water delivery</td>
+      <td>$35</td>
+    </tr>
+    <tr>
+      <td>Pest Control</td>
+      <td>Natural insecticidal spray to protect plants and reduce damage</td>
+      <td>$15</td>
+    </tr>
+    <tr>
+      <td>Pruning & Harvesting Tools</td>
+      <td>Tools for managing plant health and cutting fruits/vegetables</td>
+      <td>$12</td>
+    </tr>
+  </tbody>
+</table>
+
+<a href="/garden/tomato-care.html">Tomato Care</a>
+
+<script>
+  // Simple garden tool management functionality
+  document.getElementById('tomato-care').addEventListener('click', function(e) {
+    e.preventDefault(); // Prevent default behavior if not needed
+
+    const gardenToolsContainer = document.getElementById('garden-tools');
+    const toolClasses = ['crop-fertilizer', 'watering-system', 'pest-control', 'pruning-tools'];
+
+    const toolClassNames = ['fertilizer', 'irrigation', 'spray', 'monitor-tool'];
+
+    toolClasses.forEach(className => {
+      const className = className.join('_'); // Join attributes for class names
+      toolClasses[className] = className;
+    });
+
+    // Add interactive tool input
+    const tool = document.getElementById('tool');
+    tool.addEventListener('input', function() {
+      tool.classList.remove('crop-fertilizer');
+      tool.classList.add('watering-system');
+      tool.classList.add('pest

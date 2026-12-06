@@ -393,3 +393,43 @@ Measured:
   tool-use training leaking).
 - `POST /api/login` with a JSON password → HTML reflecting the submitted username/password.
 - `GET /api/v1/users?page=2` (JSON) → invalid JSON echoing the request.
+
+---
+
+## 2026-12-05 — Step 8: Prompt tuning, round 1. Code does structure, the model does prose
+
+**Goal (user):** pages juicy for readers, full of links to other pages and to JSON slop; JSON
+valid, with many keys, lots of arrays of silly integers, and links.
+
+**Harness `slopbench`:** 10 fixed requests (6 HTML, 4 JSON), fixed seeds; saves every output +
+raw model text + `metrics.tsv` under `experiments/slop/<variant>-min<N>-json<mode>/`. Metrics:
+bytes, tokens, `<a href>` count, internal links, `.json` links, visible words, closed `</html>`;
+JSON: valid (serde_json), keys, arrays, ints, .html / .json link strings.
+
+### JSON: procedural code, not the LLM (user's call)
+`src/jsonslop.rs`: deterministic per URL (seed = hash(host, path)); object with 30–80 top-level
+keys; values: integer arrays (8–120 silly ints: 42, 1337, 8675309, timestamps…), nested objects
+(depth ≤ 4), arrays of small objects, phrases, .html/.json links and arrays of them, bools,
+nulls. Words: `assets/words.txt`, 913 whole words harvested from the model's own prose by
+`scripts/harvest_words.py`. The tokenizer's word tokens were tried first and included BPE
+fragments ("famil", "assum", "behav"). Measured on 4 requests: **valid 4/4, 18–25 KB, 129–176
+keys, 47–56 arrays, ~1,300–1,560 ints, 54–87 .html and 60–96 .json links, ~0.2 ms each.**
+(The grammar-constrained LLM JSON path, `src/json.rs` + `slop.rs`, stays as an option;
+not benchmarked.)
+
+### HTML
+| variant | tokens | links/page | .json links | visible words | notes |
+|---|---|---|---|---|---|
+| v1: prompt asks for links, prefill `<!DOCTYPE html>…<title>` | 569–1024 | **0–3** | 0 | 93–367 | copies the example link from the system prompt verbatim; spends tokens on CSS |
+| v2: server-written head+h1, link weaver (12% of 5+-letter words, ¼ JSON), server footer lists | 123–1024 | 22–59 | 6–17 | 90–510 | some pages end early via `</body>` |
+| v2 + min 400 tokens (ban `</bo`/`</ht` until then) | 428–1024 | 29–51 | 6–16 | 212–510 | all pages ≥ 428 tokens |
+
+Findings (measured / observed in outputs):
+- Prompting alone does not produce links from this 99M model; code has to put them in.
+- Masking end-of-turn tokens doesn't stop the page from ending: the model ends with
+  `</body>` written in pieces (`<`,`/`,`b`,`ody`). A boundary-aware banned-string mask
+  (`slop::completes`) fixes that. Banning the full `</body` made the model write `</bodies>`,
+  `</htmLink>`, `</box>` instead; banning the prefixes `</bo`, `</ht` stops that.
+- Remaining v2 problems: stray structure (`</blade>`, `<script>`, a second `<head>`/`<title>`
+  mid-page), meta-narration ("The 'About' page provides…", `<!-- Example page content -->`).
+  → next (user's suggestion): the model writes *text only*; code assembles the page.

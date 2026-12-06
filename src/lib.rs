@@ -1,6 +1,10 @@
 pub mod buf;
+pub mod htmlslop;
+pub mod json;
+pub mod jsonslop;
 pub mod linear;
 pub mod model;
 pub mod pool;
 pub mod quant;
 pub mod sample;
+pub mod slop;

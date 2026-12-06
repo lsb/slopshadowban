@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Welcome to WP Login</title>
+<style>
+  body {
+    font-family: Arial, sans-serif;
+    margin: 20px;
+    line-height: 1.6;
+  }
+  .container {
+    max-width: 600px;
+    margin: 30px auto;
+    padding: 20px;
+    background-color: #fff;
+  }
+  header {
+    background-color: #4CAF50;
+    color: white;
+    padding: 20px 20px;
+    text-align: center;
+  }
+  h1 {
+    color: #2c3e50;
+    font-size: 2.5em;
+  }
+  .form-group {
+    margin-bottom: 15px;
+    font-size: 16px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Welcome to WP Login</h1>
+  <p>Accessing the WP Login page requires authentication and validation.</p>
+</header>
+
+<div class="container">
+  <!-- Form Container -->
+  <form method="POST" action="/login" enctype="multipart/form-data">
+    <div>
+      <label for="username">Username</label>
+      <input type="text" id="username" name="username" required>
+    </div>
+    <div>
+      <label for="password">Password</label>
+      <input type="password" id="password" name="password" required>
+    </div>
+    <button type="submit">Login</button>
+  </form>
+</div>
+
+<script>
+  // Extract form data and validation
+  const usernameInput = document.getElementById('username');
+  const passwordInput = document.getElementById('password');
+  const loginEvent = document.getElementById('login');
+  const formData = {
+    username: usernameInput.value.trim(),
+    password: passwordInput.value.trim(),
+    loginEvent.code
+  };
+
+  // Validate inputs and enforce security
+  if (!username || !password) {
+    alert("Please enter a valid username and password.");
+    return;
+  }
+
+  // Validate login form
+  if (!loginEvent.preventDefault()) {
+    alert("Please log in successfully.");
+  } else {
+    // Create new form entry
+    const formEntry = document.createElement('form');
+    formEntry.className = 'form-group';
+    formEntry.innerHTML = `
+      <input type="text" id="login-input" name="login-input" placeholder="Enter your username">
+      <input type="password" id="login-password" name="password" required>
+    `;
+    const response = new LoginEvent(formD
