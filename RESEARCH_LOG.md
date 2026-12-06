@@ -35,7 +35,8 @@ step 6). KL vs f32 0.00075.
 
 **Browser build** (step 14): the same site as a static site, no server. `site::Site` (request
 dispatch) is shared by the server and the browser; `web/` (crate `slopweb`, wasm-bindgen)
-runs it in a Web Worker with wasm SIMD128 kernels (~7 ms/token, one thread, M5 Max in Node);
+runs it in a Web Worker with wasm SIMD128 kernels (~7 ms/token, one thread, M5 Max in Node;
+1.17 MB wasm, 352 KB brotli; tokenizer: our `src/tok.rs`, checked against `tokenizers`);
 `web/static/` is the shell (pages streamed into an iframe, links intercepted, JSON shown with
 blue links, charts as blob URLs); `web/build.sh` → `web/pkg`, `node web/site.mjs [--base /]` →
 `dist/` (deploy as plain files; unknown paths must get 404.html, e.g. S3 website "error
@@ -1041,3 +1042,43 @@ unchanged (charts/icons/JSON and slopbench outputs byte-identical to the baselin
 `site::tests::procedural_bodies_are_pinned` (native) and `web/apitest.mjs` (wasm) assert the
 same FNV-1a hashes of one JSON document and one SVG chart (= the old server's bytes).
 Model-written pages still differ between builds for the same seed (int8 rounding; 14a).
+
+### 14i. wasm size: 4.47 MB → 1.17 MB (a subagent; commit cherry-picked from its branch)
+
+User: "5 megs is enormous for a build, a whole sqlite database engine is almost an OoM
+smaller". Attribution first (twiggy): the tokenizer ~2.4 MB (a wasm with only `tokenizers`
+load/encode/decode is 2.44 MB, 557 KB brotli: regex_automata 429 KB, tokenizers 411 KB,
+regex_syntax 166 KB, aho_corasick, fancy_regex, ~580 KB Unicode tables, serde); `.rodata`
+1,399 KB (the font 680 KB of it); the function-name section 602 KB raw (~60 KB compressed);
+our crate 229 KB.
+
+| change | raw | brotli |
+|---|---|---|
+| before | 4.47 MB | 1,140 KB |
+| `src/tok.rs` (~200 lines + tests): byte-level BPE (a port of `tokenizers`' merge loop), the pre-tokenizer split written as code, special-token splitting, ByteLevel decode; letter/number classes from `unicode-general-category` (Unicode 16, as regex-syntax); `from_str` rejects tokenizer.json settings it doesn't implement | 1.47 MB | 378 KB |
+| font subset (fontTools `pyftsubset`: Latin-1, Latin Ext-A, punctuation, arrows, €, ™; no hinting/GPOS/GSUB; command next to `TTF` in imgslop.rs) | 680 → 50 KB font | 267 → 19 KB |
+| wasm-bindgen `--remove-name-section --remove-producers-section` (`NAMES=1 ./web/build.sh` keeps names for profiling) | **1.17 MB** | **352 KB** (gzip 446 KB) |
+
+The tokenizer swap goes against the "established crates first" rule; the user chose it with
+the numbers above. `tokenizers` stays as a dev-dependency: `src/tok/tests.rs` compares against
+it (classes and case folding for all 1.1M code points; every code point next to letters,
+digits, spaces, newlines, apostrophes; real text: assets, sources, prompts, this log; 20,000
+random strings and 20,000 random id sequences through decode). Two deliberate breakages (drop
+the `ſ` case fold; drop the `\s+(?!\S)` rule) each failed 4 of the 5 tests. `getrandom` and
+its wasm cfg are gone. Font coverage: `imgslop::tests::font_covers_chart_text` renders 900 SVG
+charts and checks every character has a glyph (fails with an ASCII-only font).
+
+Not kept: opt-level s/z for dependencies (−3% raw, < 1% brotli); wasm-opt -Oz/-O3 (−6% raw,
+0% brotli, worse brotli on the old build); cargo `strip` (wasm-bindgen then can't detect
+features).
+
+Checks (after cherry-picking onto main): decode speed unchanged (same-process A/B, 200 tokens,
+ratio 0.998/1.002 int8, 0.995 f32; max |Δlogit| 0); `check.mjs` int8 and `--f32` ALL OK (same
+KL as 14d); `apitest.mjs` ALL OK (incl. the pinned procedural hashes); 28 native tests;
+`check` f32 ALL OK; native charts/icons/JSON and slopbench outputs byte-identical to the
+step-14 baseline; Safari: a page streams whole (98 links, both charts).
+
+Left (each next cut < ~20 KB brotli): our crate 239 KB, core generics 153 KB, ttf_parser 89 KB
+(CFF/variable-font code we don't call; removing needs ab_glyph without std → libm, could
+change pixels), plotters ~77 KB, png/deflate ~47 KB, serde_json 44 KB, panic machinery ~38 KB
+(nightly `panic_immediate_abort`). The 104 MB model is ~300× the wasm.
