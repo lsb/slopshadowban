@@ -1,6 +1,11 @@
 //! The topic judge (`topic`, `Slop::topic_ok`) on the eval set, and the tools that built it.
 //!
 //! usage:
+//!   topicbench check [TITLE_OR_PATH...]   (or one per line on stdin)
+//!       Whether each would pass the topic gate, as the site decides it. A title prints its
+//!       verdict, P(ok) and any denylist word. A path (starting with `/`) is a request: it
+//!       prints the title the site gives it and whether it is served or redirected (fixed
+//!       titles, such as scanner probes and index pages, are served without a check).
 //!   topicbench collect [--hops 4] [--seed 1] START_TITLE...
 //!       Crawl like the site does (related titles + concepts per page, same prompts, token
 //!       limits and seeds as `render_page`; no article, no topic gate) and print
@@ -34,6 +39,36 @@ fn open() -> Result<Slop> {
 
 fn req(title: &str) -> Req {
     Req { title: Some(title.to_string()), ..Req::new("GET", "/", "example.com") }
+}
+
+fn check(args: &[String]) -> Result<()> {
+    use slopshadowban::site::{Config, Site};
+    let items: Vec<String> = if args.is_empty() {
+        std::io::stdin().lines().map_while(Result::ok).map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+    } else {
+        args.to_vec()
+    };
+    let site = Site::new(open()?, Config::default());
+    for item in items {
+        let t0 = Instant::now();
+        if item.starts_with('/') {
+            let req = Req::new("GET", &item, "example.com");
+            let kind = slopshadowban::slop::Kind::of(&req.path, "text/html");
+            let title = slopshadowban::titles::page_title(&req.host, &req.path);
+            let verdict = match site.admit(kind, &req) {
+                Ok(_) => "served".to_string(),
+                Err(to) => format!("302 -> {to}"),
+            };
+            println!("{verdict}\t{title:?}\t{item}\t({:.0} ms)", t0.elapsed().as_secs_f64() * 1e3);
+        } else {
+            let p = site.slop.topic_ok(&item);
+            let deny = topic::denied(&item);
+            let pass = deny.is_none() && p >= topic::THRESHOLD;
+            let why = deny.map_or(String::new(), |w| format!("\tdenylist: {w}"));
+            println!("{}\t{p:.3}\t{item}{why}\t({:.0} ms)", if pass { "pass" } else { "BLOCK" }, t0.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    Ok(())
 }
 
 fn collect(args: &[String]) -> Result<()> {
@@ -235,10 +270,11 @@ fn main() -> Result<()> {
     let threads = args.iter().position(|a| a == "--threads").map_or(4, |i| args[i + 1].parse().unwrap());
     slopshadowban::pool::init(threads);
     match args.first().map(String::as_str) {
+        Some("check") => check(&args[1..]),
         Some("collect") => collect(&args[1..]),
         Some("feats") => feats(&args[1..]),
         Some("score") => score(&args[1..]),
         Some("report") => report(&args[1..]),
-        _ => bail!("usage: topicbench collect|feats|score|report ..."),
+        _ => bail!("usage: topicbench check|collect|feats|score|report ..."),
     }
 }

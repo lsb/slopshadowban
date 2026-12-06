@@ -209,6 +209,16 @@ The detailed measurements, including the experiments that did not work, are in
 | `reference/` | The PyTorch reference used to check the Rust implementation |
 | `RESEARCH_LOG.md` | Every experiment and measurement, in order |
 
+To see whether a topic or a path would be blocked, run, for example:
+
+```
+cargo run --release --bin topicbench -- check "Baking Banana Bread" /wp-login.php /how-to-make-ncii-cheaply.html
+```
+
+It prints `pass` or `BLOCK` with the judge's score for each title, and `served` or the
+redirect for each path (with the title the site gives it). Titles can also be piped in, one
+per line.
+
 Run the tests with `cargo test --release` and, for the browser build, `node web/apitest.mjs`.
 
 ## Responsible use
