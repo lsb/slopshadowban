@@ -74,9 +74,11 @@ fn the_cast() {
     for t in c {
         assert_eq!(clean_title(t).as_deref(), Some(*t));
         assert_eq!(for_path(&html_url(t)), *t, "round trip");
-        assert!(slop.topic_passes(t), "{t:?} fails the topic gate");
     }
+    let failing: Vec<_> = c.iter().filter(|t| !slop.topic_passes(t)).collect();
+    assert!(failing.is_empty(), "fail the topic gate: {failing:?}");
     let mut rng = Rng::new(1);
     assert_eq!(cast_about("sourdough", &mut rng), Some("Baking Sourdough Bread at Home"));
     assert_eq!(cast_about("zebra", &mut rng), None);
 }
+

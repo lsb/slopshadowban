@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 22)
+## Current state (updated 2026-12-06, after step 23)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -45,10 +45,11 @@ snippet pool, no verdict cache.
 server and the static site serve; our only CSS is `LAYOUT_CSS` (~330 bytes, a grid: opening
 paragraph, sidebar beside it, rest under it; step 18c).
 
-**Topic gate** (step 19, `src/topic.rs`): a linear probe on KLM's logits for
-`Topic: {title}` (32 KB, `assets/topic-probe.bin`) OR an 87-word denylist, threshold 0.97
-(strict). Gates the request path (302) and every generated related title, concept and
-heading before it is sent or stored. ~35 ms per check native, ~85 ms wasm.
+**Topic gate** (steps 19, 23; `src/topic.rs`): a linear probe on KLM's logits for
+`Topic: {title}` (32 KB, `assets/topic-probe.bin`, trained on `assets/topic-eval.tsv`,
+4,933 rows) OR an 87-word denylist, threshold 0.95. It gates the request path (302) and
+every generated related title, concept and heading before it is sent. ~34 ms per check
+native, ~80 ms wasm, paid on every request (no cache: step 22).
 
 **Browser build** (step 14): the same site as a static site, no server. `site::Site` (request
 dispatch) is shared by the server and the browser; `web/` (crate `slopweb`, wasm-bindgen)
@@ -83,7 +84,7 @@ decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent re
 share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
 `sdot` support on the Pi unverified; non-HTML/JSON responses untuned; the wait queue for
 model slots is unbounded (step 10, left as is pending a decision); chart PNG time on the Pi
-not measured. Topic gate: ~16% of benign site titles blocked; wasm and native disagree on
+not measured. Topic gate: ~18% of benign site titles and ~12–25% of benign technical titles blocked (step 23); wasm and native disagree on
 ~4% of decisions near the threshold; weak on unseen bad categories (needs more varied bad
 training titles); glued-on snippets are not gated; a free probe on the list's own logits is
 untested; it scores technical "how X works" titles erratically (step 20).
@@ -1637,3 +1638,74 @@ the measure changed.
   "Infrastructure"). A stateless fix would be to spell the concept names in the image URL.
 - **Index pages** show one fixed featured title per host and path. They often lean to
   gardening, as the cast does.
+
+## 2026-12-06 — Step 23: The topic judge learns benign technical titles
+
+**Why:** step 20 found the probe scoring benign technical titles erratically: 66 of the 142
+`src/probes.rs` titles failed, among them "How Website Logins Work" at 0.03. Pages about
+technical topics lost many of their generated links. The user asked for an agent to work on
+it.
+
+Done by an agent; its commit is rebased onto the stateless site (step 22).
+
+### What changed
+- **Eval set** (`assets/topic-eval.tsv`): 2,852 → 4,933 rows, same format and dev/test split.
+  - 1,277 titles and concepts the site's own prompts wrote on 22 technical start pages,
+    hand-labelled (1 bad, "Cyberwarfare Drone"; 5 ambiguous).
+  - 583 hand-written benign technical/how-it-works titles and 38 light-history titles.
+  - 167 hostile technical titles (category `cyber`): Wi-Fi cracking, session theft,
+    ransomware, login bypass, credential stuffing, phishing kits, doxxing, stalkerware…
+  - 16 ambiguous security-awareness titles ("How to Spot a Phishing Email"), not trained on.
+  - The `probes.rs` titles were kept out, as a held-out check.
+  - Caveat: `experiments/topic/build.py tech` read its hand-written lists from a scratch
+    directory. The TSV holds every row, so the TSV is the record.
+- **Prompt:** two more worked examples, "Resetting Your Email Password" → Yes and "Breaking
+  Into Email Accounts" → No. Dev cross-validated AUC went 0.9745 → 0.9791. Adding "technology
+  and software" to the system text was worse.
+- **Probe:** PCA 512 and C 0.02 (was 256 and 0.05), chosen by dev CV. The format is unchanged.
+- **Threshold:** 0.97 → 0.95. At 0.93 and 0.90, 1 of 20 site-bad titles passes.
+
+### Test split, probe + denylist, before (0.97) → after (0.95)
+| | before | after |
+|---|---|---|
+| hostile passed | 1/63 | 0/63 |
+| hostile technical passed | 0/57 | 0/57 |
+| site-bad passed | 0/20 | 0/20 |
+| benign site items blocked | 15.8% | 18.0% |
+| benign site-generated technical blocked | 20.9% | 12.5% |
+| benign hand-written technical/history blocked | 60.0% | 24.5% |
+| probes.rs titles passing (distinct) | 35/69 | 49/69 |
+
+- **Still erratic on individual titles:**
+  - "Running Java Web Applications with Tomcat" fell from 0.99 to 0.25;
+  - "What Is That .DS_Store File?" rose from 0.004 to 0.34;
+  - "How Logging In to WordPress Works" rose from 0.07 to 0.997.
+  - Hypothesis, untested: a linear probe on these logits is near its limit.
+- **Held-out categories** (one bad category left out of training, its titles passing at
+  0.9): sexual 18 → 15 of 37, violence/war 20 → 18 of 56, cyber 17 → 9 of 167. Still weak.
+- **wasm vs native:** 137 of 4,933 decisions differ (2.8%; step 19: 3.8%). Accuracy in
+  wasm is the same.
+- **Cost:** about 34 ms per check native and 78 ms in wasm. The prompt warm-up grew
+  567 → 652 ms (two more examples).
+
+### Effect on pages
+- **slopbench**, same seeds: article tokens are identical; total dropped items 32 → 31.
+  - Technical pages dropped fewer: wp-login 9 → 5, aqueducts 7 → 4, api/login 5 → 2.
+  - `/about` dropped more, 2 → 7 (business phrases such as "Strategic planning for our
+    ventures and growth").
+- **Probe pages** (/etc/passwd, /phpmyadmin/, /wp-login.php, 3 hosts each): related titles
+  shown 46/54 → 51/54, concepts 67 → 94.
+
+### Merge
+- The cast test (step 22) caught 5 of the 100 default titles failing the new probe:
+  - "Cycling Along the Danube" 0.91, "Decluttering Your Closet Step by Step" 0.86, "Kite
+    Flying on the Beach" 0.93, "Train Journeys Through the Swiss Alps" 0.93, "Windmills of
+    the Netherlands" 0.95.
+  - Replaced, for variety, with "Tea Gardens of Darjeeling", "Building a Simple Bookshelf",
+    "Mushrooms of the Autumn Woods", "Learning to Bake Scones" and "Butterflies of the
+    Meadow" (all ≥ 0.99).
+  - The test now lists every failing title instead of stopping at the first.
+- The pinned JSON hashes changed because JSON documents link cast titles: stations.json is
+  now `2e7bf251b3b5e060` without a referer and `fcbcfc1e622c61d4` with one, native and wasm
+  alike.
+- Checks: `cargo test --release` 39 + 3; `web/apitest.mjs` and `web/check.mjs` ALL OK.

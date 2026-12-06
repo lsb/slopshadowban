@@ -16,7 +16,7 @@ fn procedural_bodies_are_pinned() {
     let svg = imgslop::render_svg(&imgslop::chart(&words, host, "/images/roman-aqueducts.svg", None));
     let svg_from = imgslop::render_svg(&imgslop::chart(&words, host, "/images/roman-aqueducts.svg", Some(&from)));
     let hashes = [hash(&json), hash(&json_from), hash(&svg), hash(&svg_from)].map(|h| format!("{h:016x}"));
-    assert_eq!(hashes, ["517a18f2f5c31a1e", "5f025f1e0105f80f", "b12dd512954e2f46", "ce13ecf202c4b629"]);
+    assert_eq!(hashes, ["2e7bf251b3b5e060", "fcbcfc1e622c61d4", "b12dd512954e2f46", "ce13ecf202c4b629"]);
 }
 
 fn site() -> Site {
