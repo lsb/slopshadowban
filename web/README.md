@@ -72,10 +72,19 @@ hash. The host must:
 - serve `.wasm` as `application/wasm` and `.css` as `text/css` (browsers ignore a stylesheet
   sent with another type; with `aws s3 sync`/`cp` the types come from the file extensions).
 
-The pages' stylesheet is stock Bootstrap (`assets/bootstrap/`, MIT), copied to
-`_app/css/bootstrap-<version>.<content hash>.min.css`: its name changes whenever its content
-does, so it can be cached forever (`Cache-Control: max-age=31536000, immutable` if your host lets
-you set headers).
+Everything under `_app/` except `_app/model/manifest.json` is named by its content hash (the app
+version directory, the model parts, and the stylesheet, stock Bootstrap from `assets/bootstrap/`),
+so it can be cached forever. If your host lets you set headers, send
+`Cache-Control: public, max-age=31536000, immutable` for those files; with S3:
+
+```
+aws s3 sync dist/ s3://BUCKET/ --exclude "_app/*"
+aws s3 sync dist/_app/ s3://BUCKET/_app/ --exclude "model/manifest.json" --cache-control "public, max-age=31536000, immutable"
+aws s3 cp dist/_app/model/manifest.json s3://BUCKET/_app/model/manifest.json
+```
+
+The page shell fetches and parses the stylesheet once per visit and reuses it for every page it
+shows, so following links costs no stylesheet requests either way.
 
 The model is cached only in secure contexts (https, or localhost): over plain http (e.g. an
 S3 website endpoint without CloudFront) every visit downloads it again.

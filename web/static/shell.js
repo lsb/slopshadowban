@@ -10,8 +10,23 @@ const BASE = new URL("../../", import.meta.url).pathname; // the site root ("/" 
 const HOST = location.host;
 const frame = document.getElementById("page");
 const status = document.getElementById("status");
-// The pages' stylesheet (stock Bootstrap; web/site.mjs puts its URL in index.html).
+// The pages' stylesheet (stock Bootstrap; web/site.mjs puts its URL in index.html). Fetched and
+// parsed once per visit, then adopted by every page shown in the iframe (adoptedStyleSheets):
+// a <link> in each new document had the browser fetch (or revalidate) and parse 232 KB of CSS
+// on every click, and show the page unstyled meanwhile.
 const STYLESHEET = document.querySelector('link[rel="stylesheet"]').href;
+const css = fetch(STYLESHEET).then((r) => r.text());
+let sheet = null; // [iframe window, its CSSStyleSheet]
+function adoptStyle(doc) {
+  const win = frame.contentWindow;
+  if (sheet?.[0] !== win) {
+    const s = new win.CSSStyleSheet();
+    s.replaceSync(cssText);
+    sheet = [win, s];
+  }
+  doc.adoptedStyleSheets = [sheet[1]];
+}
+let cssText = "";
 const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
 
 let nextId = 1;
@@ -43,9 +58,12 @@ worker.onmessage = ({ data }) => {
   if (data.type === "progress") {
     if (!failed) say(`Downloading the language model: ${(data.loaded / 1e6).toFixed(0)} of ${(data.total / 1e6).toFixed(0)} MB (once; it is cached for next time)`);
   } else if (data.type === "ready") {
-    say("");
-    console.log(`model ready in ${(data.ms / 1000).toFixed(1)} s`);
-    show(toPath(location.pathname));
+    css.then((t) => {
+      cssText = t;
+      say("");
+      console.log(`model ready in ${(data.ms / 1000).toFixed(1)} s`);
+      show(toPath(location.pathname));
+    }, (e) => say(`Could not load the stylesheet: ${e.message}`));
   } else if (data.type === "error" && !pending.has(data.id)) {
     failed = true;
     say(`Could not load the site: ${data.message}. Reload to try again.`);
@@ -94,7 +112,7 @@ function image(path) {
  * caller writes the (escaped) text and "</pre>". The pre-wrap style keeps the text's own lines.
  */
 const textPage = (path) =>
-  `<!doctype html><title>${esc(path)}</title><link rel="stylesheet" href="${STYLESHEET}"><body class="bg-body-tertiary">` +
+  `<!doctype html><title>${esc(path)}</title><body class="bg-body-tertiary">` +
   `<main class="container-xl py-4"><h1 class="h6 font-monospace text-body-secondary text-break mb-3">${esc(path)}</h1>` +
   `<pre class="bg-body border rounded-3 shadow-sm p-4 text-break" style="white-space:pre-wrap">`;
 
@@ -111,6 +129,7 @@ function navigate(path, hash) {
 function show(path) {
   const doc = frame.contentDocument;
   doc.open();
+  adoptStyle(doc);
   watch(doc);
   if (viewerUrl) URL.revokeObjectURL(viewerUrl);
   viewerUrl = null;
@@ -128,7 +147,7 @@ function show(path) {
         doc.write(`${textPage(path)}${linked}</pre>`);
       } else {
         // An image: the chart on its own, as a browser shows an image URL.
-        doc.write(`<!doctype html><title>${esc(path)}</title><link rel="stylesheet" href="${STYLESHEET}"><body class="d-grid align-items-center justify-content-center min-vh-100 bg-dark"><img alt="${esc(path)}" class="img-fluid">`);
+        doc.write(`<!doctype html><title>${esc(path)}</title><body class="d-grid align-items-center justify-content-center min-vh-100 bg-dark"><img alt="${esc(path)}" class="img-fluid">`);
         viewerUrl = URL.createObjectURL(new Blob([m.bytes], { type: kind }));
         doc.querySelector("img").src = viewerUrl;
       }
@@ -141,13 +160,12 @@ function show(path) {
     } else if (m.type === "chunk") {
       let text = m.text;
       if (head !== null) {
-        // The page's <head> is held back until complete, then written with its root-relative
-        // links (the stylesheet) under BASE: fix() runs after insertion, too late for a <link>
-        // (the browser would already be fetching the wrong URL).
+        // The page's <head> is held back until complete and written without its stylesheet
+        // <link> (the document already has the stylesheet, adopted).
         head += text;
         const end = head.indexOf("</head>");
         if (end < 0) return;
-        text = BASE === "/" ? head : head.slice(0, end).replace(/(<link [^>]*href=")\/(?!\/)/g, `$1${BASE}`) + head.slice(end);
+        text = head.slice(0, end).replace(/<link rel="stylesheet"[^>]*>\n?/g, "") + head.slice(end);
         head = null;
       }
       doc.write(kind.startsWith("text/html") ? text : esc(text));

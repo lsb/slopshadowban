@@ -1220,3 +1220,22 @@ concepts, read "Slaves" over "Cost ($M)": on-topic for the page, a poor showcase
 shows the real chart PNG instead. Current page times used: server ~3.4 s (titles 0.67 s,
 concepts 0.40 s, article 744 tokens 2.28 s); browser 8.7 s for a 1024-token article (Node,
 `apitest.mjs`).
+
+### 15a. The stylesheet was fetched again on every click (static site)
+
+User: "Why do we load the css anew every link click?" Measured first: `serve.mjs` sent no
+`Cache-Control`/`ETag`/`Last-Modified`, so each new iframe document's `<link>` downloaded the
+232 KB stylesheet again (full `200`s in the dev-server log); even from a cache, each new
+document re-parses it and can show unstyled meanwhile. (The Rust server already sends
+`immutable`.) Fixes:
+- shell.js fetches the stylesheet once per visit, builds a `CSSStyleSheet` in the iframe's
+  window and adopts it into each new document right after `doc.open()`
+  (`adoptedStyleSheets`); the page's `<link rel="stylesheet">` is dropped from its held-back
+  head (so the sub-path rewrite of that link is gone too). Relies on the iframe keeping its
+  window across `document.open()` (spec; checked in Safari).
+- `serve.mjs`: `Cache-Control: public, max-age=31536000, immutable` for `_app/` (all
+  content-hashed) except `manifest.json`; web/README.md gives the S3 commands to do the same.
+
+Safari, one visit: start page, three link clicks, a JSON link: **1 stylesheet request in
+total**; every page styled (Bootstrap font, dark navbar), `adoptedStyleSheets` 1, no `<link>`
+tags, same iframe window throughout.
