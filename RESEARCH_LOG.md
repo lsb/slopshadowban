@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-05, after step 11)
+## Current state (updated 2026-12-06, after step 12)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -23,7 +23,14 @@ step 6). KL vs f32 0.00075.
   rendered and woven with links as it streams → "See also" (concepts), sidebar/footer link
   lists and glued-on snippet paragraphs (steps 8–9, 11). Index pages (`/`, `/learn/`) show a
   featured article: any title the site knows (step 11).
-- JSON: procedural code, valid by construction, no model (step 8).
+- JSON: procedural code, valid by construction, no model (step 8); links to pages, JSON and
+  images by site title.
+- Images (step 12), procedural, no model: `/images/{slug}.png|.svg` is a chart (line, stacked
+  area, scatter, bar) of the page that slug names: its title, series/categories named after that
+  page's concepts (or, for a concept without a page yet, its sibling concepts), a measure with its
+  unit; drawn with `plotters`, blue-noise dithered background. Each page shows its own chart and
+  one of a linked concept. `/favicon.ico`, `apple-touch-icon*.png`: a logo drawn at startup.
+  `.jpg/.gif/.webp` get the PNG chart.
 - Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
 
 **Tools** (`src/bin/`), and why each exists:
@@ -42,9 +49,9 @@ step 6). KL vs f32 0.00075.
 **Open:** walks still slide into abstract business/design chains via related titles (step 11);
 decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
 share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
-`sdot` support on the Pi unverified; non-HTML/JSON responses untuned; images/fonts
-(`/favicon.ico`) get a full 3.5 s HTML page; the wait queue for model slots is unbounded (both
-step 10, left as is pending a decision).
+`sdot` support on the Pi unverified; non-HTML/JSON responses untuned; the wait queue for
+model slots is unbounded (step 10, left as is pending a decision); chart PNG time on the Pi
+not measured.
 
 ---
 
@@ -698,3 +705,93 @@ Dropped: concept links for words with noun-like suffixes (-tion, -ment, -ness…
 ("Stakeholder Alignment in Rigorous Decision Architectures") and chain into abstract business
 and design topics. Options not tried: lower their share, or ask for encyclopedia-style titles.
 Also not measured: how hop counts between two given pages look on a long-running server.
+
+---
+
+## 2026-12-06 — Step 12: Images — a favicon logo and charts as intentional as the links
+
+**Goal (user):** `favicon.ico` should be a favicon (a bland corporate logo: a circle and a square
+that intersect, made at startup); make and link images too: information-dense charts from a
+tightly constrained domain so they are fast, like the JSON; then: be as intentional about images
+as about links; blue noise in the image backgrounds; and (on seeing my hand-written renderer's
+bugs) use a real Rust charting library.
+
+### Favicon
+`imgslop::logo_rgba`: a navy square and a teal circle overlapping (darker where they overlap),
+4×4 supersampled, transparent background. Drawn once at startup: `favicon.ico` = an ICO holding
+16/32/48 px PNGs (1.8 KB), `apple-touch-icon*.png` = 180 px (2.9 KB). Before: `/favicon.ico` got a
+3.5 s model-written HTML page (step 10).
+
+### Intentional images (same scheme as links)
+- One URL per subject: `/images/{slug}.png` (or `.svg`, same chart: seeded without the
+  extension), slug as for pages, so the chart's title is exactly the title of the page that slug
+  names (`Titles::for_path`).
+- What the chart is about: `render_page` now stores each page's concepts with its title
+  (`Titles::set_subject`, bounded like the slug index). A chart names its series, scatter groups
+  or bar categories after those concepts; for a concept whose own page doesn't exist yet, after
+  its siblings (the other concepts of the latest page that named it); only then after path
+  words and the word list. Axis: a measure with a matching unit ("Visitors (thousands)",
+  "Rainfall (mm)"), not a random word; bar series are consecutive years.
+- Where images appear: each page ends its article with two figures, its own chart and the chart
+  of one concept it links to (caption links to that concept's page); JSON documents link to
+  images of site titles (as they do for pages).
+Seen on a Roman-aqueducts page: its chart's bars were its concepts ("Echo Walls", "Imperial
+Bridge", "Aqueduct Group"…); the chart of its concept "Viacura" plotted the page's other
+concepts as series.
+
+### Renderer, attempt 1 (replaced): hand-written
+Shapes → own PNG rasterizer (8-bit palette, a 5×7 uppercase bitmap font) and SVG writer.
+~2 ms and 100–180 KB per PNG. Bugs found by looking at the output: tick labels 10× off ("1.4K"
+for 14,000: the K branch divided by 10⁴), random words as axis names ("RIGHT (MM)"), duplicate
+series names, seams between stacked-area strips in SVG, future years. Code in this step's
+history only (not committed).
+
+### Renderer, now: `plotters` 0.3.7
+A `Chart` (plain data: title, caption, source, axis labels, series/groups/bars, noise offset)
+drawn by `plotters` to its bitmap backend (PNG) or SVG backend, with DejaVu Sans Condensed
+embedded (`assets/fonts/`, Bitstream Vera/DejaVu license) so the Pi needs no system fonts.
+plotters picks ticks and draws axes and series; the legend beside the plot is ours. Tick/value labels: one K/M/B suffix
+per axis, 3 significant digits (`scaled`).
+
+Bug found in plotters' bitmap text (ab_glyph path): glyph pixels are placed without the glyph's
+left bearing and with each glyph's vertical offset truncated separately, so at 12 px "2013"
+rendered as "2 01 3" and periods floated ("Figure 1 6·"); SVG text was fine. Fix without
+forking: `Px`, a wrapper around `BitMapBackend` that passes everything through except text,
+which it lays out with ab_glyph (bearings, kerning) and rounds once per pixel. Checked by eye at
+36 px and 12 px (`font_probe`).
+
+### Blue noise
+A 64×64 toroidal tile from void-and-cluster (Ulichney), simplified (the upper half also filled
+by "largest void"), made once (~20 ms, the first image's extra time). Measured (`bn_probe`):
+
+| density | touching dot pairs, blue (σ=1.9 → σ=1.5) | white noise | 8×8 block counts, blue / white |
+|---|---|---|---|
+| 1/16 | 0 → 0 | 62 | 2–6 / 1–9 |
+| 1/8 | 31 → 0 | 248 | 6–10 / 2–14 |
+| 1/4 | 572 → 447 | 1047 | 14–20 / 9–25 |
+
+So σ=1.5 (the usual value), and charts use 10–16% density, where the tile is clearly blue.
+Dots are a dark blue at 11% over the background and the plot panel only; the tile offset and
+density come from the URL. PNG: applied in palette space (two extra entries); SVG: a `<pattern>`
+of the tile (base64 PNG) laid over the background and panel rectangles.
+
+### PNG size and speed (`size_probe`, 20 charts, M5 Max)
+| encoding | KB | ms (draw + encode) |
+|---|---|---|
+| RGB, zlib "Fast", no noise | 62 | — (encode 0.8) |
+| RGB, "Fast", noise | 458 | — (encode 1.7) |
+| RGB, "Balanced", noise | 67 | — (encode 10–11) |
+| 254-color palette, then noise in palette space, "Balanced" (kept) | 34 | 9.8 end to end |
+| same, no noise | 18 | 4.6 |
+Noise defeats the fast deflate; the palette halves the size (the ~850 distinct colors are mostly
+antialiasing shades; rare ones map to the nearest of the 254 most frequent). In the server:
+PNG 14–17 ms (35 ms for the first, which builds the noise tile), SVG ~0.6 ms / 9 KB.
+
+### Checks
+Tests: charts deterministic per URL and identical across .png/.svg, PNG decodes at 800×500,
+SVG well-formed with the noise pattern, all three chart kinds occur, the subject's concepts
+name the series, sibling fallback, favicon is an ICO of PNGs, tick labels (`8000` stays `8000`:
+a trailing-zero trim bug caught by the test), blue-noise permutation and spacing. slopbench vs
+step 11 (same seeds): article tokens identical on all 6 pages; link counts +8/+1/−1/+4/+1/+2
+(the figures draw from the page RNG before the link lists); JSON documents differ (they now
+contain image links: 13 in one `/data/…json`).

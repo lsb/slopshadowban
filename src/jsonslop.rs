@@ -127,6 +127,16 @@ impl<'a> JsonSlop<'a> {
         if self.rng.chance(0.5) { format!("/api/{a}/{b}.json") } else { format!("/data/{a}-{b}.json") }
     }
 
+    /// A chart: of a title the site has written (as for page links), else of a made-up slug.
+    fn image_link(&mut self) -> String {
+        let svg = self.rng.chance(0.3);
+        if let Some(t) = self.titles.and_then(|t| self.title(t)) {
+            return crate::titles::image_url(&t, svg);
+        }
+        let s = self.slug();
+        format!("/images/{s}.{}", if svg { "svg" } else { "png" })
+    }
+
     fn int(&mut self) -> i64 {
         match self.rng.range(0, 5) {
             0 => *self.rng.pick(&SILLY),
@@ -166,8 +176,12 @@ impl<'a> JsonSlop<'a> {
                 let k = self.rng.range(4, 14) as usize;
                 self.object(depth + 1, k)
             }
-            38..=49 => {
+            38..=45 => {
                 let l = self.html_link();
+                self.string(&l)
+            }
+            46..=49 => {
+                let l = self.image_link();
                 self.string(&l)
             }
             50..=61 => {
@@ -182,7 +196,11 @@ impl<'a> JsonSlop<'a> {
                     if i > 0 {
                         self.out.push_str(", ");
                     }
-                    let l = if self.rng.chance(0.5) { self.html_link() } else { self.json_link() };
+                    let l = match self.rng.range(0, 9) {
+                        0..=4 => self.html_link(),
+                        5..=7 => self.json_link(),
+                        _ => self.image_link(),
+                    };
                     self.string(&l);
                 }
                 self.out.push(']');

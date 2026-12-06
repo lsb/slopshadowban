@@ -13,6 +13,10 @@ pub enum Kind {
     Xml,
     Js,
     Css,
+    /// Procedural images (imgslop): PNG (also served for .jpg/.gif/.webp), SVG, favicon.
+    Png,
+    Svg,
+    Icon,
 }
 
 impl Kind {
@@ -24,6 +28,9 @@ impl Kind {
             Kind::Xml => "application/xml",
             Kind::Js => "application/javascript",
             Kind::Css => "text/css",
+            Kind::Png => "image/png",
+            Kind::Svg => "image/svg+xml",
+            Kind::Icon => "image/x-icon",
         }
     }
 
@@ -35,6 +42,9 @@ impl Kind {
             Kind::Xml => "XML",
             Kind::Js => "JavaScript",
             Kind::Css => "CSS",
+            Kind::Png => "PNG",
+            Kind::Svg => "SVG",
+            Kind::Icon => "icon",
         }
     }
 
@@ -48,6 +58,9 @@ impl Kind {
             Some("txt" | "env" | "ini" | "cfg" | "conf" | "log" | "yml" | "yaml") => return Kind::Text,
             Some("js") => return Kind::Js,
             Some("css") => return Kind::Css,
+            Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") => return Kind::Png,
+            Some("svg") => return Kind::Svg,
+            Some("ico") => return Kind::Icon,
             Some("html" | "htm" | "php" | "asp" | "aspx" | "jsp") => return Kind::Html,
             _ => {}
         }

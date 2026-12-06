@@ -119,6 +119,11 @@ pub fn html_url(title: &str) -> String {
     format!("/{}/{slug}.html", section(&slug))
 }
 
+/// The chart for a title: `/images/{slug}.png` or `.svg`.
+pub fn image_url(title: &str, svg: bool) -> String {
+    format!("/images/{}.{}", slugify(title), if svg { "svg" } else { "png" })
+}
+
 /// Two JSON URL shapes, chosen by the slug so each title has one JSON URL too.
 pub fn json_url(title: &str) -> String {
     let slug = slugify(title);
@@ -152,6 +157,10 @@ struct Inner {
     /// to the exact title; older URLs fall back to un-slugging.
     by_slug: HashMap<String, String>,
     slug_order: VecDeque<String>,
+    /// Slug -> the concepts the model named for that page (bounded, oldest dropped first), so
+    /// the page's chart can be about the same things as the page.
+    subjects: HashMap<String, Vec<String>>,
+    subject_order: VecDeque<String>,
 }
 
 /// Site-wide store of the titles the model has written.
@@ -163,7 +172,15 @@ pub struct Titles {
 
 impl Titles {
     pub fn new(cap: usize) -> Self {
-        let inner = Inner { list: Vec::new(), listed: HashMap::new(), by_word: HashMap::new(), by_slug: HashMap::new(), slug_order: VecDeque::new() };
+        let inner = Inner {
+            list: Vec::new(),
+            listed: HashMap::new(),
+            by_word: HashMap::new(),
+            by_slug: HashMap::new(),
+            slug_order: VecDeque::new(),
+            subjects: HashMap::new(),
+            subject_order: VecDeque::new(),
+        };
         Titles { inner: Mutex::new(inner), cap, slug_cap: cap * 20 }
     }
 
@@ -222,6 +239,37 @@ impl Titles {
             return t.clone();
         }
         unslug(stem)
+    }
+
+    /// Remember what the page titled `title` is about (its concepts).
+    pub fn set_subject(&self, title: &str, things: &[String]) {
+        let slug = slugify(title);
+        let mut g = self.inner.lock().unwrap();
+        if g.subjects.insert(slug.clone(), things.to_vec()).is_none() {
+            g.subject_order.push_back(slug);
+            if g.subject_order.len() > self.cap {
+                let old = g.subject_order.pop_front().unwrap();
+                g.subjects.remove(&old);
+            }
+        }
+    }
+
+    /// What the page a path names (by its slug) is about: its own concepts if that page was
+    /// generated, else its siblings (the other concepts of the latest page that named it as a
+    /// concept), else nothing.
+    pub fn subject(&self, path: &str) -> Vec<String> {
+        let stem = path_stem(path).to_ascii_lowercase();
+        let g = self.inner.lock().unwrap();
+        if let Some(v) = g.subjects.get(&stem) {
+            return v.clone();
+        }
+        for page in g.subject_order.iter().rev() {
+            let v = &g.subjects[page];
+            if v.iter().any(|c| slugify(c) == stem) {
+                return v.iter().filter(|c| slugify(c) != stem).cloned().collect();
+            }
+        }
+        Vec::new()
     }
 
     pub fn pick(&self, rng: &mut Rng) -> Option<String> {

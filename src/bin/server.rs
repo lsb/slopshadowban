@@ -2,7 +2,8 @@
 //! thinks the response body should be, streamed token by token.
 //!
 //! HTML: server-built page frame + the model's Markdown article (streamed, links woven in) +
-//! glued-on snippets. JSON: procedural, from code. Other types: the model, plain prompt.
+//! glued-on snippets. JSON and images (charts, the favicon): procedural, from code. Other
+//! types: the model, plain prompt.
 //!
 //! usage: server [--listen 127.0.0.1:8080] [--model DIR] [--format SPEC|FILE.safetensors]
 //!               [--variant v3] [--threads 4] [--max-tokens 1024] [--min-tokens 400]
@@ -15,6 +16,7 @@ use axum::extract::{ConnectInfo, Request, State as AxState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use slopshadowban::htmlslop::{PageStats, SnippetPool, render_page};
+use slopshadowban::imgslop;
 use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
 use slopshadowban::titles::Titles;
@@ -43,6 +45,9 @@ struct App {
     cfg: Config,
     slots: Semaphore,
     next_id: AtomicU64,
+    /// The site logo, drawn once at startup: `favicon.ico` and `apple-touch-icon*.png`.
+    favicon: Bytes,
+    touch_icon: Bytes,
 }
 
 #[tokio::main]
@@ -87,6 +92,8 @@ async fn main() -> Result<()> {
         cfg: Config { max_tokens, min_tokens, temp, top_p, variant, link_rate: 0.12 },
         slots: Semaphore::new(max_concurrent),
         next_id: AtomicU64::new(1),
+        favicon: Bytes::from(imgslop::favicon_ico()),
+        touch_icon: Bytes::from(imgslop::logo_png(180)),
     });
     let router = Router::new().fallback(handle).with_state(app);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
@@ -108,6 +115,24 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.content_type()));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+    if matches!(kind, Kind::Png | Kind::Svg | Kind::Icon) {
+        // Procedural like JSON: the logo for icon paths, else a chart about the page the slug names.
+        let t0 = Instant::now();
+        let stem = slopshadowban::titles::path_stem(&uri);
+        let (body, what) = if kind == Kind::Icon {
+            (app.favicon.clone(), "logo")
+        } else if kind == Kind::Png && (stem.starts_with("apple-touch-icon") || stem.starts_with("favicon")) {
+            (app.touch_icon.clone(), "logo")
+        } else {
+            let c = imgslop::chart(&app.words, &app.titles, &sreq.host, &uri);
+            if kind == Kind::Svg { (Bytes::from(imgslop::render_svg(&c)), "chart") } else { (Bytes::from(imgslop::render_png(&c)), "chart") }
+        };
+        eprintln!("#{id} {peer} {} {uri} -> {} {what}: {} bytes in {:.2} ms", sreq.method, kind.name(), body.len(), t0.elapsed().as_secs_f64() * 1e3);
+        let mut resp = Response::new(Body::from(body));
+        *resp.headers_mut() = resp_headers;
+        return resp;
+    }
 
     if kind == Kind::Json {
         // Procedural: valid by construction, deterministic per URL, no model time.

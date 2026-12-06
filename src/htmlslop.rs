@@ -3,7 +3,7 @@
 //! the server closes the page with link lists.
 
 use crate::jsonslop::{Rng, hash};
-use crate::titles::{SECTIONS, Titles, html_url, json_url, mentions, path_stem, unslug};
+use crate::titles::{SECTIONS, Titles, html_url, image_url, json_url, mentions, path_stem, unslug};
 use crate::slop::{Flow, Kind, Params, Req, Slop, Stats};
 
 /// Words too bland to link or to build URLs from.
@@ -590,7 +590,30 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
 
 /// Everything after the article: sidebar with links and glued-on snippets, footer.
 pub fn frame_tail(weaver: &mut LinkWeaver, pool: &SnippetPool, rng: &mut Rng, host: &str) -> String {
-    let mut out = String::from("</article>\n<aside>\n");
+    // Figures, chosen like links: this page's own chart (titled with this page's title, its
+    // series named after this page's concepts), then the chart of one concept it links to.
+    let mut out = String::new();
+    let mut figs = vec![(weaver.title.clone(), None)];
+    if !weaver.concepts.is_empty() {
+        let c = rng.pick(&weaver.concepts).clone();
+        figs.push((c.clone(), Some(html_url(&c))));
+    }
+    for (n, (t, link)) in figs.into_iter().enumerate() {
+        let src = image_url(&t, rng.chance(0.3));
+        let caption = match link {
+            Some(u) => format!("<a href=\"{u}\">{}</a>", esc(&t)),
+            None => esc(&t),
+        };
+        out.push_str(&format!(
+            "<figure>\n<img src=\"{src}\" alt=\"Chart: {}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n<figcaption>Figure {}. {caption}</figcaption>\n</figure>\n",
+            esc(&t),
+            crate::imgslop::W,
+            crate::imgslop::H,
+            n + 1
+        ));
+        weaver.links += 1;
+    }
+    out.push_str("</article>\n<aside>\n");
     if !weaver.concepts.is_empty() {
         out.push_str("<h2>See also</h2>\n<ul>\n");
         for c in weaver.concepts.clone() {
@@ -692,6 +715,7 @@ pub fn render_page(
     let title = featured.unwrap_or_else(|| titles.for_path(&req.path));
     let req = &Req { title: Some(title.clone()), ..req.clone() };
     let mut weaver = LinkWeaver::new(titles, &req.host, &req.path, link_rate);
+    weaver.title = title.clone(); // a featured index page is about its featured title
     let mut ps = PageStats::default();
     if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
         ps.article.disconnected = true;
@@ -710,6 +734,7 @@ pub fn render_page(
         titles.add(c, &mut rng);
     }
     ps.concept_stats = cs;
+    titles.set_subject(&title, &concepts);
     ps.concepts = concepts.clone();
     weaver.concepts = concepts;
     ps.titles = ts;
