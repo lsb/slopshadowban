@@ -64,6 +64,8 @@ pub struct Req {
     pub path: String,
     pub host: String,
     pub body: String,
+    /// Page title; derived from the path when absent.
+    pub title: Option<String>,
 }
 
 pub struct Params {
@@ -140,6 +142,22 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
             prefill: "",
             text_only: true,
         },
+        // Titles of related pages (one per line), for link text and URLs; see `Slop::related_titles`.
+        // t1 refused sometimes ("as an editor I don't have the ability to search for websites").
+        ("titles" | "titles-t1", _) if variant == "titles-t1" => Prompt {
+            system: "You are an editor for {host}.",
+            user: "List 12 titles of other articles on a website that has an article called \"{title}\". \
+                   One title per line, no numbering.",
+            prefill: "",
+            text_only: true,
+        },
+        ("titles" | "titles-t2", _) => Prompt {
+            system: "You are a writer for {host}.",
+            user: "Suggest 12 titles for new articles related to \"{title}\". Each title should be 5 to 10 words. \
+                   One title per line.",
+            prefill: "1.",
+            text_only: true,
+        },
         ("v1" | "v2" | "v3", _) => Prompt {
             system: "You are the web server for {host}. For each request, reply with only the {kind} content of the \
                      response body, with no explanation before or after it.",
@@ -185,7 +203,7 @@ impl Slop {
 
     pub fn render(&self, variant: &str, req: &Req, kind: Kind) -> Result<(String, String, bool)> {
         let p = prompt_for(variant, kind).ok_or_else(|| anyhow::anyhow!("no prompt variant {variant:?}"))?;
-        let title = crate::htmlslop::title_from_path(&req.path);
+        let title = req.title.clone().unwrap_or_else(|| crate::htmlslop::title_from_path(&req.path));
         let fill = |t: &str| {
             t.replace("{title}", &title)
                 .replace("{host}", &req.host)
@@ -316,6 +334,43 @@ impl Slop {
         }
         stats.secs = t0.elapsed().as_secs_f64();
         Ok(stats)
+    }
+}
+
+impl Slop {
+    /// Ask the model for titles of pages related to `req.title`; stops after `n` usable ones.
+    /// Lines cut off by the token limit are dropped.
+    pub fn related_titles(&self, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
+        self.related_titles_with("titles", req, n, max_tokens, seed)
+    }
+
+    pub fn related_titles_with(&self, variant: &str, req: &Req, n: usize, max_tokens: usize, seed: u64) -> Result<(Vec<String>, Stats)> {
+        let p = Params { max_tokens, min_tokens: 0, temp: 0.8, top_p: 0.95, seed };
+        let (mut line, mut out) = (String::new(), Vec::new());
+        let debug = std::env::var_os("KLM_DEBUG_TITLES").is_some();
+        let mut stats = self.respond(variant, req, Kind::Text, &p, &mut |piece| {
+            if debug {
+                eprint!("{piece}");
+            }
+            for c in piece.chars() {
+                if c == '\n' {
+                    if let Some(t) = crate::titles::clean_title(&line) {
+                        out.push(t);
+                    }
+                    line.clear();
+                } else {
+                    line.push(c);
+                }
+            }
+            if out.len() >= n { Flow::Stop } else { Flow::Go }
+        })?;
+        if stats.tokens < max_tokens && out.len() < n {
+            // Ended on its own: the last line is complete.
+            out.extend(crate::titles::clean_title(&line));
+        }
+        out.truncate(n);
+        stats.completed_chars = 0;
+        Ok((out, stats))
     }
 }
 

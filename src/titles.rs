@@ -1,0 +1,234 @@
+//! Page titles: link text and URLs for the slop site.
+//!
+//! Titles are written by the model at runtime: for each page it lists titles of related articles
+//! (`Slop::related_titles`), and the `##` headings it writes are kept too. Every title has one URL,
+//! `/{section}/{slug}.html`, so a link's text and the page it leads to agree, and a request for
+//! that URL gets the exact title back (from the slug index, or by un-slugging).
+
+use crate::jsonslop::{Rng, hash};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+pub const SECTIONS: &[&str] = &["blog", "guides", "articles", "learn", "topics", "resources", "news", "how-to", "features", "library"];
+
+/// Small words kept lowercase in title case (except first).
+const SMALL: &[&str] = &["a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "vs", "with"];
+
+/// Headings that are not titles of anything.
+const GENERIC: &[&str] = &["introduction", "conclusion", "overview", "summary", "conclusions", "final thoughts", "references", "background", "key takeaways", "faq", "faqs"];
+
+/// Normalize one line of model output into a title, or reject it.
+pub fn clean_title(line: &str) -> Option<String> {
+    let norm = line.replace(['\u{2019}', '\u{2018}'], "'").replace(['\u{2013}', '\u{2014}'], "-");
+    let mut s = norm.trim();
+    // Numbering and bullets: "12. ", "12) ", "- ", "* ", "#"s.
+    s = s.trim_start_matches(|c: char| c.is_ascii_digit());
+    s = s.trim_start_matches(['.', ')', ':']).trim_start();
+    s = s.trim_start_matches(['-', '*', '•', '#']).trim();
+    // "Section 2: Foo" -> "Foo"
+    if let Some((head, rest)) = s.split_once(':') {
+        let h = head.trim().to_ascii_lowercase();
+        if (h.starts_with("section") || h.starts_with("part") || h.starts_with("step") || h.starts_with("chapter")) && h.len() <= 12 {
+            s = rest.trim();
+        }
+    }
+    let s = s.trim_matches(|c: char| matches!(c, '"' | '*' | '_' | '`' | '\'' | ' ')).trim_end_matches(['.', ':', ',']);
+    let words = s.split_whitespace().count();
+    let ok = (3..=14).contains(&words)
+        && (12..=100).contains(&s.len())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || " -&,:'?!".contains(c))
+        && s.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !GENERIC.contains(&s.to_ascii_lowercase().as_str());
+    ok.then(|| s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether a heading is worth keeping as a page title (stricter than list items).
+pub fn heading_title(h: &str) -> Option<String> {
+    let t = clean_title(h)?;
+    (t.split_whitespace().count() >= 4).then_some(t)
+}
+
+pub fn slugify(title: &str) -> String {
+    let mut s = String::new();
+    for w in title.split(|c: char| !c.is_ascii_alphanumeric() && c != '&' && c != '\'') {
+        let w = w.replace('\'', "");
+        let w = if w == "&" { "and".to_string() } else { w.replace('&', "-and-") };
+        if w.is_empty() {
+            continue;
+        }
+        if !s.is_empty() {
+            s.push('-');
+        }
+        s.push_str(&w.to_ascii_lowercase());
+    }
+    s
+}
+
+/// Title case from a slug-ish string: "how-to-grow-tomatoes" -> "How to Grow Tomatoes".
+pub fn unslug(stem: &str) -> String {
+    let words: Vec<String> = stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .enumerate()
+        .map(|(i, w)| {
+            let lw = w.to_ascii_lowercase();
+            if i > 0 && SMALL.contains(&lw.as_str()) {
+                lw
+            } else {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+            }
+        })
+        .collect();
+    if words.is_empty() { "Home".to_string() } else { words.join(" ") }
+}
+
+fn section(slug: &str) -> &'static str {
+    SECTIONS[(hash(slug) % SECTIONS.len() as u64) as usize]
+}
+
+pub fn html_url(title: &str) -> String {
+    let slug = slugify(title);
+    format!("/{}/{slug}.html", section(&slug))
+}
+
+/// Two JSON URL shapes, chosen by the slug so each title has one JSON URL too.
+pub fn json_url(title: &str) -> String {
+    let slug = slugify(title);
+    if hash(&slug) & 0x100 == 0 { format!("/data/{slug}.json") } else { format!("/api/{}/{slug}.json", section(&slug)) }
+}
+
+/// The last path segment without extension, query or trailing slash.
+pub fn path_stem(path: &str) -> &str {
+    let p = path.split('?').next().unwrap_or("");
+    let seg = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    seg.rsplit_once('.').map(|(s, _)| s).unwrap_or(seg)
+}
+
+pub fn words_of(title: &str) -> impl Iterator<Item = String> + '_ {
+    title.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| w.len() >= 4).map(|w| w.to_ascii_lowercase())
+}
+
+/// Whether `title` contains `word` (case-insensitive, whole word).
+pub fn mentions(title: &str, word: &str) -> bool {
+    title.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w.eq_ignore_ascii_case(word))
+}
+
+struct Inner {
+    /// Bounded list of titles to link to from anywhere (JSON, pages without related titles).
+    list: Vec<String>,
+    by_word: HashMap<String, Vec<u32>>,
+    /// Every title ever linked to, so its URL resolves back to the exact title.
+    by_slug: HashMap<String, String>,
+}
+
+/// Site-wide store of the titles the model has written.
+pub struct Titles {
+    inner: Mutex<Inner>,
+    cap: usize,
+    slug_cap: usize,
+}
+
+impl Titles {
+    pub fn new(cap: usize) -> Self {
+        Titles { inner: Mutex::new(Inner { list: Vec::new(), by_word: HashMap::new(), by_slug: HashMap::new() }), cap, slug_cap: cap * 20 }
+    }
+
+    pub fn add(&self, title: &str, rng: &mut Rng) {
+        let slug = slugify(title);
+        let mut g = self.inner.lock().unwrap();
+        if g.by_slug.contains_key(&slug) {
+            return;
+        }
+        if g.by_slug.len() < self.slug_cap {
+            g.by_slug.insert(slug, title.to_string());
+        }
+        let i = if g.list.len() < self.cap {
+            g.list.push(title.to_string());
+            g.list.len() - 1
+        } else {
+            // Replace a random entry; its word-index entries go stale and are checked on lookup.
+            let i = rng.next() as usize % g.list.len();
+            g.list[i] = title.to_string();
+            i
+        };
+        for w in words_of(title) {
+            g.by_word.entry(w).or_default().push(i as u32);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The title for a request path: exact if we ever linked to it, else un-slugged.
+    pub fn for_path(&self, path: &str) -> String {
+        let stem = path_stem(path);
+        if let Some(t) = self.inner.lock().unwrap().by_slug.get(&stem.to_ascii_lowercase()) {
+            return t.clone();
+        }
+        unslug(stem)
+    }
+
+    pub fn pick(&self, rng: &mut Rng) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        (!g.list.is_empty()).then(|| g.list[rng.next() as usize % g.list.len()].clone())
+    }
+
+    /// A stored title containing `word`, if there is one.
+    pub fn about(&self, word: &str, rng: &mut Rng) -> Option<String> {
+        let w = word.to_ascii_lowercase();
+        let g = self.inner.lock().unwrap();
+        let v = g.by_word.get(&w)?;
+        for _ in 0..4 {
+            let t = &g.list[v[rng.next() as usize % v.len()] as usize];
+            if mentions(t, &w) {
+                return Some(t.clone());
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleaning() {
+        assert_eq!(clean_title("12. Garden Design Tips & Pro Tricks for Beginners  ").as_deref(), Some("Garden Design Tips & Pro Tricks for Beginners"));
+        assert_eq!(clean_title("- \"Baking Tips for Success\"").as_deref(), Some("Baking Tips for Success"));
+        assert_eq!(clean_title("## Section 2: Preparing the Soil for Your Garden").as_deref(), Some("Preparing the Soil for Your Garden"));
+        assert_eq!(clean_title("Conclusion"), None);
+        assert_eq!(clean_title("1"), None);
+        assert_eq!(clean_title("2. Strengthen Your Dog\u{2019}s Confidence  ").as_deref(), Some("Strengthen Your Dog's Confidence"));
+        assert_eq!(clean_title("<b>Not a title</b>"), None);
+    }
+
+    #[test]
+    fn urls_round_trip() {
+        let t = Titles::new(10);
+        let mut rng = Rng::new(1);
+        t.add("Garden Design Tips & Pro Tricks for Beginners", &mut rng);
+        t.add("Baking Tips for Success", &mut rng);
+        t.add("Baking Tips for Success", &mut rng);
+        assert_eq!(t.len(), 2, "dedup by slug");
+        let url = html_url("Garden Design Tips & Pro Tricks for Beginners");
+        assert!(url.ends_with("/garden-design-tips-and-pro-tricks-for-beginners.html"), "{url}");
+        assert_eq!(t.for_path(&url), "Garden Design Tips & Pro Tricks for Beginners");
+        assert_eq!(t.for_path(&json_url("Baking Tips for Success")), "Baking Tips for Success");
+        assert_eq!(t.for_path("/blog/how-to-grow-tomatoes-in-pots.html"), "How to Grow Tomatoes in Pots");
+        assert_eq!(t.for_path("/quarterly-financials.html"), "Quarterly Financials");
+        assert_eq!(t.about("baking", &mut rng).as_deref(), Some("Baking Tips for Success"));
+        assert_eq!(t.about("zebra", &mut rng), None);
+        for i in 0..50 {
+            t.add(&format!("Filler Title Number {i}"), &mut rng);
+        }
+        assert_eq!(t.len(), 10, "bounded");
+        assert_eq!(t.for_path(&url), "Garden Design Tips & Pro Tricks for Beginners", "slug index keeps it");
+    }
+}

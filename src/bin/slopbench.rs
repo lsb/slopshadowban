@@ -4,6 +4,7 @@
 use anyhow::Result;
 use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
+use slopshadowban::titles::Titles;
 use slopshadowban::htmlslop::{LinkWeaver, SnippetPool, render_page};
 use slopshadowban::slop::{Flow, Kind, Params, Req, Slop};
 use std::fmt::Write as _;
@@ -105,31 +106,34 @@ fn main() -> Result<()> {
     let words = Words::builtin();
     let slop = Slop::new(model, tok)?;
     let pool = SnippetPool::builtin(400);
+    let titles = Titles::new(5000);
     let run = format!("{variant}-min{min_tokens}-json{json_mode}");
     let out = std::path::Path::new(&out_dir).join(&run);
     std::fs::create_dir_all(&out)?;
-    let mut tsv = String::from("i\tpath\tkind\tbytes\ttokens\tsecs\tms_per_tok\tlinks\tinternal\tjson_links\twords\tclosed\tjson_valid\tkeys\tarrays\tints\tjson_html_links\tjson_json_links\n");
+    let mut tsv = String::from("i\tpath\tkind\tbytes\ttokens\tsecs\tms_per_tok\tlinks\tinternal\tjson_links\twords\tclosed\tjson_valid\tkeys\tarrays\tints\tjson_html_links\tjson_json_links\ttitle_tokens\ttitle_secs\trelated\n");
     eprintln!("{run}: {} words in the JSON word list", words.words.len());
     for (i, &(method, path, accept, body)) in REQUESTS.iter().enumerate() {
-        let req = Req { method: method.into(), path: path.into(), host: "example.com".into(), body: body.into() };
+        let req = Req { method: method.into(), path: path.into(), host: "example.com".into(), body: body.into(), title: None };
         let kind = Kind::of(path, accept);
         let mut text = String::new();
+        let mut title_cols = String::from("\t\t\t");
         let t0 = Instant::now();
         let (tokens, secs) = if kind == Kind::Html && variant.as_str() >= "v3" {
             let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
-            let (s, _links) = render_page(&slop, &variant, &req, &p, &words, &pool, 0.12, &mut |piece| {
+            let ps = render_page(&slop, &variant, &req, &p, &titles, &pool, 0.12, &mut |piece| {
                 text.push_str(piece);
                 true
             })?;
-            (s.tokens, s.secs)
+            title_cols = format!("\t{}\t{:.3}\t{}", ps.titles.tokens, ps.titles.secs, ps.related);
+            (ps.article.tokens, ps.article.secs)
         } else if kind == Kind::Json && json_mode == "code" {
-            text = JsonSlop::new(&words, &req.host, path, 16_000).generate();
+            text = JsonSlop::new(&words, &req.host, path, 16_000).with_titles(&titles).generate();
             (0, t0.elapsed().as_secs_f64())
         } else {
             let p = Params { max_tokens, min_tokens, temp: 0.7, top_p: 0.9, seed: 1000 + i as u64 };
             // v2+: weave links into HTML and close the page ourselves
             let weave = kind == Kind::Html && variant != "v1";
-            let mut weaver = LinkWeaver::new(&words, &req.host, path, 0.12);
+            let mut weaver = LinkWeaver::new(&titles, &req.host, path, 0.12);
             let mut raw = String::new();
             let s = slop.respond(&variant, &req, kind, &p, &mut |piece| {
                 raw.push_str(piece);
@@ -166,6 +170,7 @@ fn main() -> Result<()> {
             let json = h.iter().filter(|u| u.split('?').next().unwrap_or("").ends_with(".json")).count();
             write!(row, "\t{}\t{internal}\t{json}\t{}\t{}\t\t\t\t\t\t", h.len(), visible_words(&text), text.contains("</html>"))?;
         }
+        row.push_str(&title_cols);
         println!("{row}");
         tsv.push_str(&row);
         tsv.push('\n');

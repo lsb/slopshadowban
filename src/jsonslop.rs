@@ -69,6 +69,9 @@ impl Words {
 pub struct JsonSlop<'a> {
     rng: Rng,
     words: &'a [String],
+    /// Link targets: when set (and non-empty), most links are URLs of titles the site has
+    /// written. Output then depends on what pages were served before, not only on the URL.
+    titles: Option<&'a crate::titles::Titles>,
     topic: Vec<String>,
     out: String,
     target: usize,
@@ -84,7 +87,23 @@ impl<'a> JsonSlop<'a> {
             .filter(|w| w.len() >= 3 && !matches!(*w, "json" | "html" | "api" | "php" | "www"))
             .map(|w| w.to_ascii_lowercase())
             .collect();
-        JsonSlop { rng: Rng::new(hash(host) ^ hash(path).rotate_left(17)), words: &words.words, topic, out: String::new(), target }
+        JsonSlop { rng: Rng::new(hash(host) ^ hash(path).rotate_left(17)), words: &words.words, titles: None, topic, out: String::new(), target }
+    }
+
+    pub fn with_titles(mut self, titles: &'a crate::titles::Titles) -> Self {
+        self.titles = Some(titles).filter(|t| !t.is_empty());
+        self
+    }
+
+    /// A title the site has already written, on this document's topic when one matches.
+    fn title(&mut self, titles: &crate::titles::Titles) -> Option<String> {
+        if !self.topic.is_empty() && self.rng.chance(0.5) {
+            let w = self.rng.pick(&self.topic).clone();
+            if let Some(t) = titles.about(&w, &mut self.rng) {
+                return Some(t);
+            }
+        }
+        titles.pick(&mut self.rng)
     }
 
     fn word(&mut self) -> String {
@@ -106,11 +125,17 @@ impl<'a> JsonSlop<'a> {
     }
 
     fn html_link(&mut self) -> String {
+        if let Some(t) = self.titles.and_then(|t| self.title(t)) {
+            return crate::titles::html_url(&t);
+        }
         let (a, s) = (self.word(), self.slug());
         format!("/{a}/{s}.html")
     }
 
     fn json_link(&mut self) -> String {
+        if let Some(t) = self.titles.and_then(|t| self.title(t)) {
+            return crate::titles::json_url(&t);
+        }
         let (a, b) = (self.word(), self.slug());
         if self.rng.chance(0.5) { format!("/api/{a}/{b}.json") } else { format!("/data/{a}-{b}.json") }
     }
@@ -247,6 +272,14 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&a).expect("valid JSON");
             assert!(v.as_object().unwrap().len() >= 30);
             assert!(crate::json::accepts(a.trim_end()), "our subset accepts it too");
+            let titles = crate::titles::Titles::new(10);
+            let mut r = Rng::new(0);
+            titles.add("Tomato Yields in Small Gardens", &mut r);
+            titles.add("The Delta of Slop Rivers", &mut r);
+            let c = JsonSlop::new(&words, "example.com", path, 16_000).with_titles(&titles).generate();
+            assert_eq!(c, JsonSlop::new(&words, "example.com", path, 16_000).with_titles(&titles).generate());
+            serde_json::from_str::<serde_json::Value>(&c).expect("valid JSON");
+            assert!(c.contains("tomato-yields-in-small-gardens.html") || c.contains("the-delta-of-slop-rivers.html"));
         }
     }
 }

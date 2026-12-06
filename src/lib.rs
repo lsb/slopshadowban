@@ -8,3 +8,4 @@ pub mod pool;
 pub mod quant;
 pub mod sample;
 pub mod slop;
+pub mod titles;

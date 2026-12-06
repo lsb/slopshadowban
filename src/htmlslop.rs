@@ -2,7 +2,8 @@
 //! weaver" turns words of that prose into links to more slop (HTML pages and JSON files), and
 //! the server closes the page with link lists.
 
-use crate::jsonslop::{Rng, Words, hash};
+use crate::jsonslop::{Rng, hash};
+use crate::titles::{SECTIONS, Titles, html_url, json_url, mentions, path_stem, unslug};
 use crate::slop::{Flow, Kind, Params, Req, Slop, Stats};
 
 /// Words too bland to link or to build URLs from.
@@ -19,18 +20,19 @@ fn linkable(w: &str) -> bool {
 
 /// Page title from the URL path: last segment, extension dropped, words title-cased.
 pub fn title_from_path(path: &str) -> String {
-    let p = path.split('?').next().unwrap_or("");
-    let seg = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    let stem = seg.rsplit_once('.').map(|(s, _)| s).unwrap_or(seg);
-    let words: Vec<String> = stem
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
-        })
-        .collect();
-    if words.is_empty() { "Home".to_string() } else { words.join(" ") }
+    unslug(path_stem(path))
+}
+
+/// Escape text for HTML content and attribute values.
+pub fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("&quot;"),
+            c => escape(c, &mut o),
+        }
+    }
+    o
 }
 
 /// The opening of every page, up to the start of the first paragraph the model writes.
@@ -42,9 +44,12 @@ pub fn page_head(title: &str) -> String {
 /// from `</body>` / `</html>` on, and tells the caller when that happened.
 pub struct LinkWeaver<'a> {
     rng: Rng,
-    words: &'a Words,
-    /// Words seen in this page's text, for topical slugs.
-    page: Vec<String>,
+    /// Site-wide titles (everything the model has named so far).
+    titles: &'a Titles,
+    /// Titles of pages related to this one (written by the model for this page).
+    pub related: Vec<String>,
+    /// This page's title: the link target of last resort.
+    title: String,
     rate: f64,
     json_share: f64,
     in_tag: bool,
@@ -58,11 +63,12 @@ pub struct LinkWeaver<'a> {
 }
 
 impl<'a> LinkWeaver<'a> {
-    pub fn new(words: &'a Words, host: &str, path: &str, rate: f64) -> Self {
+    pub fn new(titles: &'a Titles, host: &str, path: &str, rate: f64) -> Self {
         LinkWeaver {
             rng: Rng::new(hash(host).rotate_left(7) ^ hash(path)),
-            words,
-            page: Vec::new(),
+            titles,
+            related: Vec::new(),
+            title: titles.for_path(path),
             rate,
             json_share: 0.25,
             in_tag: false,
@@ -75,22 +81,26 @@ impl<'a> LinkWeaver<'a> {
         }
     }
 
+    /// A title for a link list: usually a related one, sometimes any title on the site.
     pub fn topical(&mut self) -> String {
-        if self.page.len() > 8 && self.rng.chance(0.6) {
-            self.rng.pick(&self.page).clone()
-        } else {
-            self.rng.pick(&self.words.words).clone()
+        if !self.related.is_empty() && (self.rng.chance(0.9) || self.titles.is_empty()) {
+            return self.rng.pick(&self.related).clone();
         }
+        self.titles.pick(&mut self.rng).unwrap_or_else(|| self.title.clone())
     }
 
-    pub fn url_for(&mut self, w: &str, json: bool) -> String {
-        let w = w.to_ascii_lowercase();
-        let (a, b) = (self.topical(), self.topical());
-        if json {
-            if self.rng.chance(0.5) { format!("/data/{w}-{a}.json") } else { format!("/api/{w}/{a}-{b}.json") }
+    /// Link target for the word `w`: (url, title of the target page). Prefers a related title
+    /// that contains the word, then any site title that does.
+    pub fn url_for(&mut self, w: &str, json: bool) -> (String, String) {
+        let hits: Vec<&String> = self.related.iter().filter(|t| mentions(t, w)).collect();
+        let t = if !hits.is_empty() {
+            hits[self.rng.next() as usize % hits.len()].clone()
+        } else if let Some(t) = self.titles.about(w, &mut self.rng) {
+            t
         } else {
-            format!("/{a}/{w}-{b}.html")
-        }
+            self.topical()
+        };
+        (if json { json_url(&t) } else { html_url(&t) }, t)
     }
 
     fn flush_word(&mut self, out: &mut String) {
@@ -99,13 +109,10 @@ impl<'a> LinkWeaver<'a> {
         }
         let w = std::mem::take(&mut self.word);
         let ok = linkable(&w);
-        if ok {
-            self.page.push(w.to_ascii_lowercase());
-        }
         if !self.in_anchor && !self.in_skip && ok && self.rng.chance(self.rate) {
             let json = self.rng.chance(self.json_share);
-            let url = self.url_for(&w, json);
-            out.push_str(&format!("<a href=\"{url}\">{w}</a>"));
+            let (url, t) = self.url_for(&w, json);
+            out.push_str(&format!("<a href=\"{url}\" title=\"{}\">{w}</a>", esc(&t)));
             self.links += 1;
         } else {
             out.push_str(&w);
@@ -172,19 +179,9 @@ impl<'a> LinkWeaver<'a> {
             }
         }
         out.push_str("\n<h2>Related pages</h2>\n<ul>\n");
-        for _ in 0..12 {
-            let (w, t) = (self.topical(), self.topical());
-            let url = self.url_for(&w, false);
-            out.push_str(&format!("<li><a href=\"{url}\">{}</a></li>\n", title_from_path(&format!("/{w}-{t}"))));
-            self.links += 1;
-        }
+        link_list(self, 12, false, &mut out);
         out.push_str("</ul>\n<h2>Data</h2>\n<ul>\n");
-        for _ in 0..6 {
-            let w = self.topical();
-            let url = self.url_for(&w, true);
-            out.push_str(&format!("<li><a href=\"{url}\">{url}</a></li>\n"));
-            self.links += 1;
-        }
+        link_list(self, 6, true, &mut out);
         out.push_str("</ul>\n</body>\n</html>\n");
         out
     }
@@ -196,19 +193,21 @@ mod tests {
 
     #[test]
     fn weaves_links_outside_tags_only() {
-        let words = Words { words: ["alphas", "betas", "gammas"].iter().map(|s| s.to_string()).collect() };
-        let mut w = LinkWeaver::new(&words, "h", "/p", 1.0); // link every eligible word
+        let titles = Titles::new(10);
+        let mut w = LinkWeaver::new(&titles, "h", "/p", 1.0); // link every eligible word
+        w.related = ["Hello Wonderful Alphas", "The World of Betas", "Gammas for Everyone"].map(String::from).to_vec();
         let mut out = w.push("<title>Some Title</title><p>Hello wonderful <a href=\"/x\">existing link</a> world</p>");
         out += &w.push("<p>more text here</bo");
         out += &w.push("dy></html> trailing");
         assert!(w.closed);
         assert!(out.contains("<title>Some Title</title>"), "{out}");
         assert!(out.contains("<a href=\"/x\">existing link</a>"), "{out}");
+        assert!(out.contains("href=\"/") && out.contains("title=\"Hello Wonderful Alphas\">Hello</a>"), "{out}");
         assert!(out.contains(">Hello</a>") && out.contains(">wonderful</a>") && out.contains(">world</a>"), "{out}");
         assert!(!out.contains("</body>") && !out.contains("trailing"), "{out}");
         let end = w.finish();
-        assert!(end.ends_with("</html>\n") && end.matches("<a href").count() == 18);
-        assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How To Train");
+        assert!(end.ends_with("</html>\n") && end.matches("<a href").count() == 6, "lists hold distinct titles: 3 + 3");
+        assert_eq!(title_from_path("/blog/2024/how-to-train.html"), "How to Train");
         assert_eq!(title_from_path("/"), "Home");
     }
 }
@@ -257,6 +256,11 @@ pub struct MdRenderer {
     seen_block: bool,
     para_text: String,
     pub paragraphs: Vec<String>,
+    /// Inside a heading, still skipping leading '#'s and spaces (v3 pages had
+    /// `<h2>## X</h2>`, so the model sometimes repeats the marker).
+    head_lead: bool,
+    head_text: String,
+    pub headings: Vec<String>,
 }
 
 impl Default for MdRenderer {
@@ -270,6 +274,9 @@ impl Default for MdRenderer {
             seen_block: false,
             para_text: String::new(),
             paragraphs: Vec::new(),
+            head_lead: false,
+            head_text: String::new(),
+            headings: Vec::new(),
         }
     }
 }
@@ -341,6 +348,8 @@ impl MdRenderer {
                 let tag = if level <= 2 { 2 } else { 3 };
                 out.push_str(&format!("<h{tag}>"));
                 self.line = Line::Heading(tag);
+                self.head_lead = true;
+                self.head_text.clear();
                 rest = h.trim_start_matches('#').trim_start().to_string();
             }
         } else if let Some(r) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")).or_else(|| s.strip_prefix("• ")) {
@@ -377,6 +386,13 @@ impl MdRenderer {
             escape(c, out);
             return;
         }
+        if let Line::Heading(_) = self.line {
+            if self.head_lead && (c == '#' || c == ' ') {
+                return;
+            }
+            self.head_lead = false;
+            self.head_text.push(c);
+        }
         if c == '*' {
             if self.star {
                 self.star = false;
@@ -406,7 +422,10 @@ impl MdRenderer {
         }
         self.star = false;
         match self.line {
-            Line::Heading(t) => out.push_str(&format!("</h{t}>\n")),
+            Line::Heading(t) => {
+                out.push_str(&format!("</h{t}>\n"));
+                self.headings.push(std::mem::take(&mut self.head_text));
+            }
             Line::Item => out.push_str("</li>\n"),
             Line::PreLine => out.push('\n'),
             _ => {}
@@ -480,10 +499,20 @@ impl SnippetPool {
 }
 
 fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool, out: &mut String) {
+    let mut used = std::collections::HashSet::new();
     for _ in 0..n {
-        let (w, t) = (weaver.topical(), weaver.topical());
-        let url = weaver.url_for(&w, json);
-        let label = if json { url.clone() } else { title_from_path(&format!("/{w}-{t}")) };
+        let mut t = weaver.topical();
+        for _ in 0..6 {
+            if !used.contains(&t) {
+                break;
+            }
+            t = weaver.topical();
+        }
+        if !used.insert(t.clone()) {
+            continue; // not enough distinct titles: a shorter list
+        }
+        let url = if json { json_url(&t) } else { html_url(&t) };
+        let label = if json { format!("{} (JSON)", esc(&t)) } else { esc(&t) };
         out.push_str(&format!("<li><a href=\"{url}\">{label}</a></li>\n"));
         weaver.links += 1;
     }
@@ -491,10 +520,15 @@ fn link_list(weaver: &mut LinkWeaver, n: usize, json: bool, out: &mut String) {
 
 /// Everything before the article text: head, header with navigation, breadcrumbs, <h1>.
 pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) -> String {
+    let t = esc(title);
     let mut out = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{title} | {host}</title>\n</head>\n<body>\n<header>\n<a href=\"/\">{host}</a>\n<nav><ul>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{t} | {host}</title>\n</head>\n<body>\n<header>\n<a href=\"/\">{host}</a>\n<nav><ul>\n"
     );
-    link_list(weaver, 7, false, &mut out);
+    // Site-wide navigation (sent before this page's related titles exist).
+    for sec in SECTIONS.iter().take(7) {
+        out.push_str(&format!("<li><a href=\"/{sec}/\">{}</a></li>\n", unslug(sec)));
+        weaver.links += 1;
+    }
     out.push_str("</ul></nav>\n</header>\n<nav class=\"breadcrumbs\"><a href=\"/\">Home</a>");
     let segs: Vec<&str> = path.split('?').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).collect();
     let mut acc = String::new();
@@ -506,7 +540,7 @@ pub fn frame_head(weaver: &mut LinkWeaver, host: &str, path: &str, title: &str) 
             weaver.links += 1;
         }
     }
-    out.push_str(&format!("</nav>\n<main>\n<article>\n<h1>{title}</h1>\n"));
+    out.push_str(&format!("</nav>\n<main>\n<article>\n<h1>{t}</h1>\n"));
     out
 }
 
@@ -551,44 +585,86 @@ mod md_tests {
 
     #[test]
     fn markdown_subset() {
-        let md = "# Title\n\nIntro with **bold** & <tags>.\nSecond line.\n\n## Section\n- one\n- two\n\n1. first\n2. second\n\n```\ncode <x>\n```\nEnd";
-        let want = "<p>Intro with <strong>bold</strong> &amp; &lt;tags&gt;. Second line.</p>\n<h2>Section</h2>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol>\n<li>first</li>\n<li>second</li>\n</ol>\n<pre><code>code &lt;x&gt;\n</code></pre>\n<p>End</p>\n";
+        let md = "# Title\n\nIntro with **bold** & <tags>.\nSecond line.\n\n## Section\n- one\n- two\n\n1. first\n2. second\n\n```\ncode <x>\n```\nEnd\n## ## Doubled heading";
+        let want = "<p>Intro with <strong>bold</strong> &amp; &lt;tags&gt;. Second line.</p>\n<h2>Section</h2>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol>\n<li>first</li>\n<li>second</li>\n</ol>\n<pre><code>code &lt;x&gt;\n</code></pre>\n<p>End</p>\n<h2>Doubled heading</h2>\n";
         for chunk in [1, 2, 3, 7, 1000] {
             assert_eq!(render(md, chunk), want, "chunk {chunk}");
+            let mut r = MdRenderer::default();
+            for c in md.chars() {
+                r.push(&c.to_string());
+            }
+            r.finish();
+            assert_eq!(r.headings, ["Section", "Doubled heading"]);
         }
     }
 }
 
-/// A whole v3 page: frame head (sent immediately), the model's Markdown rendered and woven
-/// with links as it streams, then sidebar/footer with glued-on snippets. `sink` returns false
-/// when the client is gone. Finished paragraphs go into the pool.
+/// What `render_page` did.
+#[derive(Debug, Default)]
+pub struct PageStats {
+    /// The article.
+    pub article: Stats,
+    /// Generating the related titles.
+    pub titles: Stats,
+    pub related: usize,
+    pub links: usize,
+}
+
+/// A whole v3 page: frame head (sent immediately); the model lists titles of related pages
+/// (the link targets); the model's Markdown article, rendered and woven with links as it
+/// streams; then sidebar/footer with glued-on snippets. `sink` returns false when the client
+/// is gone. Finished paragraphs go into the snippet pool, titles and headings into `titles`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_page(
     slop: &Slop,
     variant: &str,
     req: &Req,
     params: &Params,
-    words: &Words,
+    titles: &Titles,
     pool: &SnippetPool,
     link_rate: f64,
     sink: &mut dyn FnMut(&str) -> bool,
-) -> anyhow::Result<(Stats, usize)> {
-    let title = title_from_path(&req.path);
-    let mut weaver = LinkWeaver::new(words, &req.host, &req.path, link_rate);
+) -> anyhow::Result<PageStats> {
+    let title = titles.for_path(&req.path);
+    let req = &Req { title: Some(title.clone()), ..req.clone() };
+    let mut weaver = LinkWeaver::new(titles, &req.host, &req.path, link_rate);
     let mut rng = Rng::new(hash(&req.path) ^ params.seed.rotate_left(29));
+    let mut ps = PageStats::default();
     if !sink(&frame_head(&mut weaver, &req.host, &req.path, &title)) {
-        return Ok((Stats { disconnected: true, ..Default::default() }, weaver.links));
+        ps.article.disconnected = true;
+        return Ok(ps);
     }
+    let (mut related, mut ts) = slop.related_titles(req, 12, 400, params.seed ^ 0x7177_1e5)?;
+    if related.is_empty() {
+        // Rare (1 in 80 in titlebench): a refusal or an empty list. One more draw.
+        let (r, t2) = slop.related_titles(req, 12, 400, params.seed ^ 0x5eed)?;
+        related = r;
+        ts.tokens += t2.tokens;
+        ts.secs += t2.secs;
+    }
+    ps.titles = ts;
+    ps.related = related.len();
+    for t in &related {
+        titles.add(t, &mut rng);
+    }
+    weaver.related = related;
     let mut md = MdRenderer::default();
-    let mut stats = slop.respond(variant, req, Kind::Html, params, &mut |piece| {
+    ps.article = slop.respond(variant, req, Kind::Html, params, &mut |piece| {
         let woven = weaver.push(&md.push(piece));
         if woven.is_empty() || sink(&woven) { Flow::Go } else { Flow::Gone }
     })?;
-    if !stats.disconnected {
+    if !ps.article.disconnected {
         let rest = weaver.push(&md.finish());
+        for h in &md.headings {
+            if let Some(t) = crate::titles::heading_title(h) {
+                titles.add(&t, &mut rng);
+                weaver.related.push(t);
+            }
+        }
         let tail = frame_tail(&mut weaver, pool, &mut rng, &req.host);
-        stats.disconnected = !sink(&rest) || !sink(&tail);
+        ps.article.disconnected = !sink(&rest) || !sink(&tail);
         pool.add(&md.paragraphs, &mut rng);
     }
-    Ok((stats, weaver.links))
+    ps.links = weaver.links;
+    Ok(ps)
 }

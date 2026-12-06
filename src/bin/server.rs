@@ -14,10 +14,11 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State as AxState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use slopshadowban::htmlslop::{SnippetPool, render_page};
+use slopshadowban::htmlslop::{PageStats, SnippetPool, render_page};
 use slopshadowban::jsonslop::{JsonSlop, Words};
 use slopshadowban::model::Model;
-use slopshadowban::slop::{Flow, Kind, Params, Req, Slop, Stats};
+use slopshadowban::titles::Titles;
+use slopshadowban::slop::{Flow, Kind, Params, Req, Slop};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,6 +39,7 @@ struct Config {
 struct App {
     slop: Slop,
     words: Words,
+    titles: Titles,
     pool: SnippetPool,
     cfg: Config,
     slots: Semaphore,
@@ -81,6 +83,7 @@ async fn main() -> Result<()> {
     let app = Arc::new(App {
         slop: Slop::new(model, tok)?,
         words: Words::builtin(),
+        titles: Titles::new(5000),
         pool: SnippetPool::builtin(2000),
         cfg: Config { max_tokens, min_tokens, temp, top_p, max_body_bytes: 2048, variant, link_rate: 0.12 },
         slots: Semaphore::new(max_concurrent),
@@ -102,7 +105,7 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     let kind = Kind::of(parts.uri.path(), accept);
     let host = parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("example.com").to_string();
     let b = &body[..body.len().min(app.cfg.max_body_bytes)];
-    let sreq = Req { method: parts.method.to_string(), path: uri.clone(), host, body: String::from_utf8_lossy(b).into_owned() };
+    let sreq = Req { method: parts.method.to_string(), path: uri.clone(), host, body: String::from_utf8_lossy(b).into_owned(), title: None };
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.content_type()));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -110,7 +113,7 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
     if kind == Kind::Json {
         // Procedural: valid by construction, deterministic per URL, no model time.
         let t0 = Instant::now();
-        let doc = JsonSlop::new(&app.words, &sreq.host, &uri, 16_000).generate();
+        let doc = JsonSlop::new(&app.words, &sreq.host, &uri, 16_000).with_titles(&app.titles).generate();
         eprintln!("#{id} {peer} {} {uri} -> JSON (code): {} bytes in {:.2} ms", sreq.method, doc.len(), t0.elapsed().as_secs_f64() * 1e3);
         let mut resp = Response::new(Body::from(doc));
         *resp.headers_mut() = resp_headers;
@@ -123,25 +126,25 @@ async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<
         let permit = app2.slots.acquire().await;
         let app3 = app2.clone();
         let method = sreq.method.clone();
-        let res = tokio::task::spawn_blocking(move || -> Result<(Stats, usize)> {
+        let res = tokio::task::spawn_blocking(move || -> Result<PageStats> {
             let a = &app3;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
             let p = Params { max_tokens: a.cfg.max_tokens, min_tokens: a.cfg.min_tokens, temp: a.cfg.temp, top_p: a.cfg.top_p, seed: now ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15) };
             let mut send = |s: &str| tx.blocking_send(Ok(Bytes::copy_from_slice(s.as_bytes()))).is_ok();
             if kind == Kind::Html {
-                render_page(&a.slop, &a.cfg.variant, &sreq, &p, &a.words, &a.pool, a.cfg.link_rate, &mut send)
+                render_page(&a.slop, &a.cfg.variant, &sreq, &p, &a.titles, &a.pool, a.cfg.link_rate, &mut send)
             } else {
                 let p = Params { min_tokens: 0, ..p };
                 let s = a.slop.respond(&a.cfg.variant, &sreq, kind, &p, &mut |piece| if send(piece) { Flow::Go } else { Flow::Gone })?;
-                Ok((s, 0))
+                Ok(PageStats { article: s, ..Default::default() })
             }
         })
         .await;
         drop(permit);
         match res {
-            Ok(Ok((s, links))) => eprintln!(
-                "#{id} {peer} {method} {uri} -> {}: prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links, pool {}{}",
-                kind.name(), s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.pool.len(),
+            Ok(Ok(PageStats { article: s, titles: ts, related, links })) => eprintln!(
+                "#{id} {peer} {method} {uri} -> {}: {related} titles ({} tok, {:.2}s), article prompt {} tok, {} tok in {:.2}s ({:.1} ms/tok), {links} links, pool {}, site titles {}{}",
+                kind.name(), ts.tokens, ts.secs, s.prompt_tokens, s.tokens, s.secs, s.secs * 1e3 / s.tokens.max(1) as f64, app2.pool.len(), app2.titles.len(),
                 if s.disconnected { ", client disconnected" } else { "" }
             ),
             Ok(Err(e)) => eprintln!("#{id} {peer} {method} {uri}: error {e}"),

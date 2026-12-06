@@ -471,3 +471,64 @@ gardenfacts.example): `/` first byte 0.5 ms, 10.8 KB, 93 links, 2.44 s; a linked
 `/activity/regular-both.html` 12.2 KB, 105 links, 4.0 s (the model gamely writes "Section 1:
 Defining Regular Both"); a linked JSON 22 KB, valid, 65 top-level keys, 0.28 ms; a JSON link
 inside it → another 20 KB document. Snippet pool grew 90 → 104 during the crawl.
+
+## 2026-12-05 — Step 9: Link text and URLs from titles the model writes per page
+
+Problem: link targets were two random words (`/activity/regular-both.html` → "Regular Both").
+
+### Attempt 1 (dropped): a fixed list of titles harvested ahead of time
+Asked the model for 20 titles on each of 112 topics (3 min): 1,646 unique clean titles.
+Link text read well, but a page links to whatever is in the list:
+`/quarterly-financials.html` could link to "Beginner's Guide to Practical Woodworking Skills".
+User: why not generate them at runtime? I hadn't measured the runtime cost before choosing the
+list. Measured: ~20–25 tokens per title, so ~12 titles ≈ 200–300 tokens ≈ 0.6–1.5 s per page
+(article: up to 1,024 tokens). Output kept in `experiments/slop-titles-fixedlist/`.
+
+### Now: per-page related titles
+`render_page`: send the frame head (nav = site sections, since no titles exist yet) → ask the
+model for 12 titles related to this page's title (`Slop::related_titles`, prompt "titles") →
+the article → sidebar/footer lists from the related titles + the article's `##` headings.
+- Every title has one URL: `/{section}/{slug}.html` and one JSON URL, section chosen by slug
+  hash. `Titles` (site-wide, bounded) keeps slug → title, so following a link gives the page
+  exactly the title the link showed; unknown slugs are un-slugged ("How to Grow Tomatoes in Pots").
+- Inline links: a word links to a related title containing it, else a site title containing
+  it, else a related title; `title=` attribute carries the target's title.
+- Lists hold distinct titles; 10% of list picks come from the site-wide store.
+- JSON slop links to site titles on the path's topic when the store is non-empty (so JSON
+  output now depends on earlier traffic, not only on the URL).
+- Markdown renderer: strips repeated heading markers (v3 pages had `<h2>## X</h2>`).
+
+Prompt for the titles, `titlebench` (10 page titles × 8 seeds = 80 runs each):
+
+| variant | prompt | runs with 0 titles | runs with < 6 | mean titles | s/run |
+|---|---|---|---|---|---|
+| t1 | system "You are an editor for {host}."; "List 12 titles of other articles on a website that has an article called …" | 10 | 15 | 9.2 | 1.06 |
+| t2 | system "You are a writer for {host}."; "Suggest 12 titles for new articles related to … Each title should be 5 to 10 words."; prefill "1." | 1 | 1 | 10.7 | 1.22 |
+
+t1 failures read: "I'm sorry, as an editor I don't have the ability to search for websites…", and
+lists of 2-word quoted titles. t2 is the default; an empty result gets one retry.
+
+slopbench v3 + titles (min 400; `experiments/slop-titles/`): related titles 10–12 per page,
+131–309 title tokens, 0.58–1.50 s; links 79–108 per page (was 80–109).
+
+Crawl (`experiments/server/v4-*`): `/quarterly-financials.html` → links such as
+"Strategic Insights: Evaluating Quarterly Financials for Business Growth", "Risk Assessment:
+Strategic Monitoring and Adaptive Financial Decisions"; following one gives a page with that
+exact `<h1>` whose own links are again finance titles; a linked JSON (valid, 21 KB) has 53
+`.html` links, all to quarterly-financials pages.
+
+### Bug found: thread-pool race (fixed)
+The crawl logged a worker panic: `range start index 221696 out of range for slice of length
+65536` in `forward_i8`. Cause: the pool stored the next job's task count in its own atomic
+before publishing the next epoch; a worker holding the finished job's exhausted claim
+(epoch E, index n_E) could read the new count, win the CAS (claim not yet changed) and run the
+new job's closure, and its `done` increment let the caller return with a task still running.
+Fix: the task count is part of the claim word (epoch 32 bits | count 16 | index 16), so all
+three are checked by one CAS. Test `pool::tests::jobs_never_mix` (200k alternating jobs,
+32 spinning hog threads to force preemption): old pool failed 2 of 3 runs (1 and 3 bad
+rounds), fixed pool passed 8 of 8. Golden check still ALL OK. Decode speed old vs new pool,
+interleaved: 2.1/2.6/4.0 vs 2.4/3.3/3.8 ms/tok: no difference visible through the noise.
+Earlier crawls may have had silently wrong logits from this; I can't tell after the fact.
+
+Speed note: decode measured 2.1–2.4 ms/tok at the start of this step and 3.3–5.8 ms/tok in
+later runs, for the old commit too (A/B'd), so it isn't this step's code; I haven't found the cause.

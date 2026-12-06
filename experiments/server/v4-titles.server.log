@@ -1,0 +1,9 @@
+loaded models/KLM-1.6-Chat/model.i8b128.safetensors in 4.8 ms (102.5 MB weights, mapped: true), 4 threads, prompt v3
+listening on http://127.0.0.1:8099
+#1 127.0.0.1:57932 GET /quarterly-financials.html -> HTML: 10 titles (291 tok, 0.73s), article prompt 129 tok, 1024 tok in 3.87s (3.8 ms/tok), 91 links, pool 95, site titles 15
+
+thread '<unnamed>' (9799344) panicked at src/linear.rs:318:28:
+range start index 221696 out of range for slice of length 65536
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+#2 127.0.0.1:57933 GET /topics/financial-performance-analysis-a-comprehensive-overview-of-quarterly-financials.html -> HTML: 10 titles (192 tok, 1.00s), article prompt 146 tok, 719 tok in 3.82s (5.3 ms/tok), 78 links, pool 100, site titles 27
+#3 127.0.0.1:57935 GET /api/topics/strategic-insights-evaluating-quarterly-financials-for-business-growth.json -> JSON (code): 21352 bytes in 0.38 ms
