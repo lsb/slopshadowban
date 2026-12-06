@@ -16,15 +16,8 @@ runs in your browser (WebAssembly, in a Web Worker), so any static file host can
 
   (`web/build.sh` loads `~/.cargo/env` itself if `cargo` isn't on your PATH.)
 - Node 20 or newer.
-- The packed model, `models/KLM-1.6-Chat/model.i8b128.safetensors` (99 MiB). It is not in git
-  (`config.json` and `tokenizer.json` next to it are). To make it, download the original f32
-  weights (396 MB) and convert them:
-
-  ```
-  curl -L -o models/KLM-1.6-Chat/model.safetensors https://huggingface.co/MinimaLabs/KLM-1.6-Chat/resolve/ec8e64be32057673fde9da76a31ec6af79623f9e/model.safetensors
-  . ~/.cargo/env
-  cargo run --release --bin convert models/KLM-1.6-Chat i8b128,lm=f16,emb=f16,ng=i8 models/KLM-1.6-Chat/model.i8b128.safetensors
-  ```
+- The packed model, `models/KLM-1.6-Chat/model.i8b128.safetensors` (99 MiB), which is in the
+  repository. (To remake it from the original weights, see the main README.)
 
 ## Build and run locally
 
@@ -106,4 +99,4 @@ cd reference && uv run python golden.py ../models/KLM-1.6-Chat ../golden-chat &&
 ```
 
 `--f32` also needs
-`models/KLM-1.6-Chat/model.safetensors` (downloaded above).
+`models/KLM-1.6-Chat/model.safetensors` (how to download it: the main README).

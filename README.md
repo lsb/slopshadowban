@@ -17,7 +17,7 @@ browser, as a static website with no server at all.
 - **It is fast enough to stream.** On an Apple M5 Max with 4 threads, a page starts arriving
   within a millisecond and is complete in about 3–4 seconds. In a browser (one thread,
   WebAssembly) a page with a full article takes about 9 seconds.
-- **It is small.** The model is a single 104 MB file. The browser build adds 1.2 MB of
+- **It is small.** The model is a single 104 MB file, included in the repository. The browser build adds 1.2 MB of
   WebAssembly (352 KB compressed) and a 23 KB stylesheet.
 - **It runs anywhere.** The server is one Rust binary aimed at a Raspberry Pi 5. The browser
   version is plain files for any static host, such as Amazon S3 or GitHub Pages.
@@ -62,23 +62,23 @@ Real outputs from the server, saved as they were sent:
 
 ## Running the server
 
-The server needs Rust (via [rustup](https://rustup.rs)) and the packed model file.
+The server needs Rust (via [rustup](https://rustup.rs)). The packed model
+(`models/KLM-1.6-Chat/model.i8b128.safetensors`, 104 MB) is in the repository, so a clone is
+ready to run:
 
-1. **Make the model file.** It is not stored in git. Download the original weights (396 MB)
-   and convert them to the packed 104 MB format:
+```
+cargo run --release --bin server -- --listen 127.0.0.1:8080
+```
 
-   ```
-   curl -L -o models/KLM-1.6-Chat/model.safetensors https://huggingface.co/MinimaLabs/KLM-1.6-Chat/resolve/ec8e64be32057673fde9da76a31ec6af79623f9e/model.safetensors
-   cargo run --release --bin convert models/KLM-1.6-Chat i8b128,lm=f16,emb=f16,ng=i8 models/KLM-1.6-Chat/model.i8b128.safetensors
-   ```
+Then open <http://127.0.0.1:8080/>, or any other path on it.
 
-2. **Start the server:**
+The packed model was made from the original 396 MB weights, which are not in the repository.
+To remake it (for example in another format), download them and convert:
 
-   ```
-   cargo run --release --bin server -- --listen 127.0.0.1:8080
-   ```
-
-3. Open <http://127.0.0.1:8080/>, or any other path on it.
+```
+curl -L -o models/KLM-1.6-Chat/model.safetensors https://huggingface.co/MinimaLabs/KLM-1.6-Chat/resolve/ec8e64be32057673fde9da76a31ec6af79623f9e/model.safetensors
+cargo run --release --bin convert models/KLM-1.6-Chat i8b128,lm=f16,emb=f16,ng=i8 models/KLM-1.6-Chat/model.i8b128.safetensors
+```
 
 Useful options: `--threads 4` (model threads), `--max-concurrent 4` (pages generated at once;
 others wait), `--max-tokens 1024` and `--min-tokens 400` (article length). The server logs
@@ -178,8 +178,8 @@ The code in this repository is licensed under the
 [GNU Affero General Public License, version 3 or later](LICENSE). If you run a modified
 version of the server for others, the license requires you to offer them its source code.
 
-- The model, KLM-1.6-Chat by MinimaLabs, is licensed under Apache 2.0 and is downloaded
-  separately.
+- The model, KLM-1.6-Chat by MinimaLabs, is licensed under Apache 2.0; the packed copy in
+  `models/KLM-1.6-Chat/` comes with its license file.
 - Bootstrap (`assets/bootstrap/`) is licensed under the MIT License.
 - The chart font, DejaVu Sans Condensed (`assets/fonts/`, a subset), is under the DejaVu
   fonts license.

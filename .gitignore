@@ -1,5 +1,8 @@
 /target
 /models/*/*.safetensors
+# The packed model (98.97 MiB, under GitHub's 100 MiB file limit) is committed so the project
+# works out of the box; the f32 original (396 MB) is not.
+!/models/KLM-1.6-Chat/model.i8b128.safetensors
 /golden*/*.npy
 /golden*/*.bin
 /reference/.venv
