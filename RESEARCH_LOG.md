@@ -351,3 +351,9 @@ int8 free, int4 costs ~5× KL.
   (was 546 MB).
 - Decode, 4 threads, alternating runs vs an i8b32 file: i8b128 2.1/2.8/2.9/2.8 ms,
   i8b32 2.7/3.2/2.9/3.5 ms. b128 is not slower; the difference is within the noise.
+
+**Decision (user): use `i8b128,lm=f16,emb=f16,ng=i8` (packed file) as the model from here on.**
+Regex probe with the packed file (`experiments/regex/i8b128.seed1.txt`, seed 1): fluent,
+on-topic, generic; 9 paragraphs / 642 words, stopped on its own, ends with a meta paragraph;
+some quietly wrong claims (regex for "part-of-speech tags", "conversational flows"). Same register
+as f32; no garbage. 2.7 ms/token, 4 threads.

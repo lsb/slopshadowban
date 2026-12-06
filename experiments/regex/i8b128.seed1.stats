@@ -1,0 +1,3 @@
+[loaded models/KLM-1.6-Chat/model.i8b128.safetensors in 1.2 ms, weights 102.49 MB, mapped true]
+
+[models/KLM-1.6-Chat/model.i8b128.safetensors, 4 threads] prefill 41 tok 916 tok/s | decode 1031 tok in 2.76s = 2.7 ms/tok, 373 tok/s
