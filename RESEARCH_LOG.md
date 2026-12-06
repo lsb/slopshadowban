@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 20)
+## Current state (updated 2026-12-06, after step 22)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -35,6 +35,11 @@ fixed boring title, skipping the gate (step 20).
   one of a linked concept. `/favicon.ico`, `apple-touch-icon*.png`: a logo drawn at startup.
   `.jpg/.gif/.webp` get the PNG chart.
 - Other types (.txt, .xml, .js, .css…): the model with a generic prompt (not tuned yet).
+
+**Stateless** (step 22): a response depends only on the method, path, Host, a same-host
+Referer's path, built-in data (including a cast of 100 light titles, `assets/defaults.txt`),
+the model and the per-request seed. Nothing is stored between requests: no title store, no
+snippet pool, no verdict cache.
 
 **Look** (step 15): stock Bootstrap 5.3.9, linked at a content-hashed path that both the
 server and the static site serve; our only CSS is `LAYOUT_CSS` (~330 bytes, a grid: opening
@@ -1526,3 +1531,109 @@ the judge.
   a non-empty `title`. `cargo test --release`: 37 + 2 pass. `web/apitest.mjs`: ALL OK.
 - Safari, static site: no link without a title on a page (84 links), in a JSON view (156)
   or in a chart view (5).
+
+## 2026-12-06 — Step 22: Stateless: a response depends only on its request
+
+**Why (user):** "I don't want this to be a stateful server. Whatever we show should IN NO WAY
+leak any information about whatever has hit it before … We can make a rotating cast of a
+hundred defaults, but, no state reuse, this is ONLY based on the http request. If there's a
+referring page, then, we can absolutely use that to inform what is being asked for."
+
+Done by an agent (branch rebased onto the tooltip commit; conflicts resolved by hand).
+
+### State removed
+1. **`titles::Titles`**: the slug→title index, word index, title list and page "subjects".
+   It fed `for_path`, the link weaver's site-wide and word links, the navbar, index pages'
+   featured article, JSON link targets and chart series.
+2. **`htmlslop::SnippetPool`** ("From around the site"): paragraphs from earlier pages
+   glued onto later ones. It was also the one block of page text the topic gate never saw.
+   Removed, not replaced.
+3. **`Slop::topic_verdicts`**: remembered gate verdicts. A repeat was faster, which is a
+   timing leak.
+4. **The server's request counter in the sampling seed.** It now only labels log lines; the
+   seed is the clock hashed with a random key.
+5. **The browser shell's image cache** (200 blob URLs by path). Images are now fetched per
+   page and freed when the next page is shown.
+6. **Lazily built constants** (judge prompt prefix, chart font, blue-noise tile): the
+   server builds them at startup, so the first request is not slower than later ones.
+
+### What replaced it
+- **The cast:** `assets/defaults.txt` and `titles::cast`, 100 titles.
+  - Chosen from 160 candidates by the judge's score; all are ≥ 0.9927, and I read them for
+    the content criterion.
+  - Test `titles::tests::the_cast`: each title is clean, round-trips through its URL, and
+    passes the gate.
+  - Uses: index pages feature one by a hash of host and path; link lists get 7% cast, 3%
+    the referring page; unmatched word links go to cast titles; JSON documents link the
+    referring page, cast titles and made-up slugs.
+  - The navbar always shows the site sections.
+- **Titles from the URL alone** (`titles::for_path`): the probe table, else the path un-slugged.
+  Slugs keep inner capitals (`API`), and `:` becomes `--`. Of 89 model-written titles, 62
+  came back exactly under the old slugs; with these rules, case and colons come back too.
+  Hyphens, apostrophes and sentence case still differ slightly.
+- **Referer:** `Req::with_referer_header` keeps one only if it is http(s), the same Host,
+  and a path; the path gets the same safe-character allowlist, minus query and fragment.
+  - `Site::admit` replaces `redirect`. It gates the path (302 if it fails) and drops a
+    referer whose title fails the gate. If the check panics, the request is redirected.
+  - Charts: the referring page's words name the first series. JSON documents link back to
+    the referring page.
+  - Pages: naming the referer in the article prompt was tried and dropped. "About Us" became
+    an article about "the readers who arrive from your newsletter". So the referer only adds
+    back-links to pages.
+  - Browser build: the worker calls `engine.admit(path, host, referer)`. The shell sends the
+    page a link was followed from, or `document.referrer` (same origin) on first load.
+
+### Tests and checks
+- **`site::tests::responses_depend_only_on_the_request`:** five requests are answered on a
+  fresh Site, then again after it has served other pages, JSON, charts and a redirect. The
+  requests are a page with a referer and fixed seed, `/`, JSON with a referer, SVG with a
+  referer, and a PNG. All bodies are byte-identical.
+  - Mutation check: a hidden counter added to JSON seeding made the test fail.
+- **Pinned FNV hashes** for host `gardenfacts.example`, native and wasm alike:
+
+  | body | without referer | with referer `/garden/tide-pools.html` |
+  |---|---|---|
+  | stations.json | `517a18f2f5c31a1e` | `5f025f1e0105f80f` |
+  | roman-aqueducts.svg | `b12dd512954e2f46` (unchanged) | `ce13ecf202c4b629` |
+
+- After the merge: `cargo test --release` passes 39 + 3. `web/apitest.mjs` and
+  `web/check.mjs` are ALL OK. The wasm is 1.16 MiB.
+- **Live server:**
+  - the same chart twice gives identical bytes;
+  - a same-host Referer changes it;
+  - a Referer from another host is ignored;
+  - a hostile path still gets a 302;
+  - `/` features "Cycling Along the Danube" on every request.
+  - The agent measured a repeated JSON request at 40.5, 41.9 and 41.8 ms: no warm-cache
+    speedup.
+- **Safari:** a page has 82 links, all with tooltips, and three sidebar cards (Related
+  articles, See also, Datasets). Both charts load.
+
+### slopbench (same seeds, before → after)
+Article tokens are identical except on `/` (915 → 813; its title is now from the cast).
+
+| page | links | visible words |
+|---|---|---|
+| `/` | 108 → 86 | 987 → 758 |
+| `/about` | 95 → 84 | 797 → 648 |
+| sourdough | 89 → 81 | 846 → 658 |
+| garden-tools | 113 → 99 | 1119 → 917 |
+| wp-login | 91 → 79 | 993 → 797 |
+| roman-aqueducts | 99 → 85 | 999 → 791 |
+| POST `/api/login` | 97 → 87 | 854 → 713 |
+
+The pages lost the snippets card, which was about 10–14 links and 150–230 words.
+
+**walkbench** now passes the previous page as the referer. It also had a bug: it looked for
+a bare `<h1>`, which pages never write, so it always fell back to stored titles. Three walks
+of 10 hops left the start topic on 87% of hops. That is not comparable with step 11, because
+the measure changed.
+
+### Costs and regressions
+- **Every request pays the gate check:** about 40 ms native, about 80 ms with a referer,
+  about 85 ms in wasm. Before, repeats cost about 0 ms.
+- **Chart series** are no longer the page's concepts. Without a referer they are named from
+  path words and the word list, which reads badly (Safari: "Pools tide", "Pools knowledge",
+  "Infrastructure"). A stateless fix would be to spell the concept names in the image URL.
+- **Index pages** show one fixed featured title per host and path. They often lean to
+  gardening, as the cast does.
