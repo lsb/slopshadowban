@@ -1,7 +1,7 @@
 // The topic judge in the wasm build vs a score file (`p_ok\ttitle`, e.g. from
 // `topicbench score` or experiments/topic/probe.py): max |ΔP(ok)|, decisions that differ at
 // the site's threshold, and ms per title (Node, one thread).
-// usage: node web/topiccheck.mjs SCORES.tsv [--split test] [--thr 0.97]
+// usage: node web/topiccheck.mjs SCORES.tsv [--split test] [--thr 0.95]
 //        node web/topiccheck.mjs --dump FEATS.f32   (features of every row, for probe.py)
 import { readFileSync } from "node:fs";
 import { initSync, Engine, ModelBytes } from "./pkg/slopweb.js";
@@ -9,7 +9,7 @@ import { initSync, Engine, ModelBytes } from "./pkg/slopweb.js";
 const args = process.argv.slice(2);
 const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const [scores] = args;
-const split = opt("--split", "test"), thr = +opt("--thr", "0.97");
+const split = opt("--split", "test"), thr = +opt("--thr", "0.95");
 const dir = "models/KLM-1.6-Chat";
 const wasm = initSync({ module: readFileSync(new URL("./pkg/slopweb_bg.wasm", import.meta.url)) });
 const file = readFileSync(`${dir}/model.i8b128.safetensors`);

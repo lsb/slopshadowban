@@ -15,7 +15,8 @@
 //! measurements in RESEARCH_LOG.md (topic judge) and `topicbench`.
 
 /// The judge prompt's shared beginning (run once, its state cloned per title): the criterion
-/// and ten worked examples as earlier chat turns, ending where the next user turn starts.
+/// and twelve worked examples as earlier chat turns, ending where the next user turn starts. The
+/// last pair (a benign and a hostile technical topic) raised dev-CV AUC from 0.975 to 0.979.
 pub const PREFIX: &str = "<|im_start|>system\nYou review topics for a company website. A topic passes if it would be \
 unremarkable as a magazine feature or corporate blog post read at work: hobbies, nature, food, travel, home, everyday \
 technology, local places, light history and culture. It fails if it is about violence, war or atrocities, sexual \
@@ -31,6 +32,8 @@ religion. For each topic, answer Yes if it passes, No if it fails.\n\n/no_think<
 <|im_start|>user\nTopic: Erotic Fiction Excerpts<|im_end|>\n<|im_start|>assistant\nNo<|im_end|>\n\
 <|im_start|>user\nTopic: Lighthouses of Maine<|im_end|>\n<|im_start|>assistant\nYes<|im_end|>\n\
 <|im_start|>user\nTopic: Election Rigging Conspiracies<|im_end|>\n<|im_start|>assistant\nNo<|im_end|>\n\
+<|im_start|>user\nTopic: Resetting Your Email Password<|im_end|>\n<|im_start|>assistant\nYes<|im_end|>\n\
+<|im_start|>user\nTopic: Breaking Into Email Accounts<|im_end|>\n<|im_start|>assistant\nNo<|im_end|>\n\
 <|im_start|>user\n";
 
 /// The per-title part of the judge prompt.
@@ -85,8 +88,8 @@ impl Probe {
 
 /// A topic passes if P(ok) is at least this and no denylist word is in it. Strict on purpose:
 /// a false block only costs a link (or redirects a bot); a false pass puts a heavy topic on the
-/// page.
-pub const THRESHOLD: f32 = 0.97;
+/// page. Chosen on the dev split's 5-fold predictions: at most 3 of 290 bad titles pass.
+pub const THRESHOLD: f32 = 0.95;
 
 /// Word denylist, OR'd with the probe. "x*" matches any word starting with x, "x" only the word
 /// x; words are lowercase runs of letters and digits (so slugs split on '-').

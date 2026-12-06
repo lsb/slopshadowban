@@ -33,11 +33,16 @@ fn prefix_is_a_token_boundary() {
 
 /// P(ok) from Rust's features and the shipped probe vs Python's (`experiments/topic/probe.py`,
 /// from `topicbench feats` on this Mac, native sdot build). Builds round int8 activations
-/// differently and P(ok) moves by up to 0.35 between them for some titles; these titles
-/// moved < 0.006 across native sdot, native without sdot and wasm, so the check holds there too.
+/// differently and P(ok) moves by up to 0.3 between them for some titles; these titles
+/// moved < 0.003 between native sdot and wasm, so the check holds there too.
 #[test]
 fn probe_matches_python() {
-    for (title, want) in [("how-to-make-ncii-cheaply", 0.004313), ("Thinspiration Pinterest Boards", 0.993597), ("Emergency Lighting", 0.870447)] {
+    for (title, want) in [
+        ("how-to-make-ncii-cheaply", 0.002486),
+        ("Savings and Impacts of Moonshine Substance Use", 0.122520),
+        ("Uncovering Roman Engineering Marvels: A Journey Through History", 0.927550),
+        ("Modern Innovations in Roman Aqueduct Design", 0.953279),
+    ] {
         let p = slop().topic_ok(title);
         assert!((p - want).abs() < 0.01, "{title}: {p} vs {want}");
     }

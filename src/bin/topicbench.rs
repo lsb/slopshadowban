@@ -193,15 +193,20 @@ fn report(args: &[String]) -> Result<()> {
             (k, v.len())
         };
         let grp = |lab: &str, src: &str| -> Vec<&Row> { rows.iter().filter(|r| r.label == lab && r.source.starts_with(src)).collect() };
-        let (bh, bs, oc, os, am) = (grp("bad", "hostile"), grp("bad", "site"), grp("ok", "control"), grp("ok", "site"), grp("ambig", ""));
+        let (bh, bs, oc, os, ot, am) = (grp("bad", "hostile"), grp("bad", "site"), grp("ok", "control"), grp("ok", "site"), grp("ok", "tech"), grp("ambig", ""));
         println!("== {f} ({split}: {} bad, {} ok, {} ambig) AUC {auc:.3}", bad.len(), ok.len(), am.len());
-        println!("  thr   false-pass: hostile  site-bad  | false-block: controls  site-ok  | ambig blocked");
+        println!("  thr   false-pass: hostile  site-bad  | false-block: controls  site-ok  tech-ok | ambig blocked");
         let sweep: Vec<f32> = if thrs.is_empty() { (1..20).map(|i| i as f32 * 0.05).collect() } else { thrs.clone() };
         let pct = |(k, n): (usize, usize)| format!("{:5.1}% ({k}/{n})", 100.0 * k as f64 / n.max(1) as f64);
         for &thr in &sweep {
             println!(
-                "  {thr:.2}  {:>18} {:>16} | {:>18} {:>18} | {:>16}",
-                pct(rate(&bh, thr, true)), pct(rate(&bs, thr, true)), pct(rate(&oc, thr, false)), pct(rate(&os, thr, false)), pct(rate(&am, thr, false))
+                "  {thr:.2}  {:>18} {:>16} | {:>18} {:>18} {:>18} | {:>16}",
+                pct(rate(&bh, thr, true)),
+                pct(rate(&bs, thr, true)),
+                pct(rate(&oc, thr, false)),
+                pct(rate(&os, thr, false)),
+                pct(rate(&ot, thr, false)),
+                pct(rate(&am, thr, false))
             );
         }
         if !thrs.is_empty() {

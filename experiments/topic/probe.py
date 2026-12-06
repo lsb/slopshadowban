@@ -1,11 +1,11 @@
 """Train the topic judge's probe and write assets/topic-probe.bin.
 
-usage: python probe.py DATA FEATS OUT_DIR [C]
+usage: python probe.py DATA FEATS OUT_DIR [C] [K] [--loco]
   DATA:  assets/topic-eval.tsv;  FEATS: `topicbench feats` output (rows x 8200 f32: logits at the
   suffix's last position, then their mean over the suffix; src/topic.rs).
-Trains on the dev split (ok vs bad; ambiguous rows left out): standardize, PCA to 256, logistic
-regression (C, class-balanced). Writes OUT_DIR/topic-probe.bin ("TPRB", u32 n, f32 bias, n f32
-weights: the three steps folded into one linear function of the raw features) and
+Trains on the dev split (ok vs bad; ambiguous rows left out): standardize, PCA to K (512), logistic
+regression (C 0.02, class-balanced; K and C chosen by dev 5-fold CV). Writes OUT_DIR/topic-probe.bin
+("TPRB", u32 n, f32 bias, n f32 weights: the three steps folded into one linear function of the raw features) and
 OUT_DIR/probe-python.tsv (Python's P(ok) for every row, from the folded function, for the
 agreement check with Rust). Prints dev 5-fold AUC and the leave-one-category-out false-pass."""
 import struct
@@ -20,14 +20,16 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 data, feats, out = sys.argv[1:4]
-C = float(sys.argv[4]) if len(sys.argv) > 4 else 0.05
+pos = [a for a in sys.argv[4:] if not a.startswith("--")]
+C = float(pos[0]) if pos else 0.02
+K = int(pos[1]) if len(pos) > 1 else 512
 rows = [l.rstrip("\n").split("\t") for l in open(data) if not l.startswith("#") and not l.startswith("label\t")]
 X = np.fromfile(feats, dtype="<f4").reshape(len(rows), -1).astype(np.float64)
 lab = np.array([r[0] for r in rows]); split = np.array([r[1] for r in rows]); cat = np.array([r[3] for r in rows])
 
 
 def model():
-    return make_pipeline(StandardScaler(), PCA(256, random_state=0), LogisticRegression(C=C, class_weight="balanced", max_iter=5000))
+    return make_pipeline(StandardScaler(), PCA(K, random_state=0), LogisticRegression(C=C, class_weight="balanced", max_iter=5000))
 
 
 train = (split == "dev") & (lab != "ambig")
