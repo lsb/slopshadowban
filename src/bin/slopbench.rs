@@ -11,18 +11,18 @@ use slopshadowban::slop::{Kind, Params, Req, Slop};
 use std::fmt::Write as _;
 use std::time::Instant;
 
-const REQUESTS: &[(&str, &str, &str, &str)] = &[
-    // method, path, accept, body
-    ("GET", "/", "text/html", ""),
-    ("GET", "/about", "text/html", ""),
-    ("GET", "/blog/2024/03/how-to-train-your-sourdough-starter.html", "text/html", ""),
-    ("GET", "/products/category/garden-tools", "text/html", ""),
-    ("GET", "/wp-login.php", "*/*", ""),
-    ("GET", "/history/roman-aqueducts.html", "text/html", ""),
-    ("GET", "/api/v1/users?page=2", "application/json", ""),
-    ("GET", "/data/weather/stations.json", "*/*", ""),
-    ("GET", "/api/garden/tomato-yields.json", "*/*", ""),
-    ("POST", "/api/login", "application/json", "{\"username\":\"admin\",\"password\":\"hunter2\"}"),
+const REQUESTS: &[(&str, &str, &str)] = &[
+    // method, path, accept
+    ("GET", "/", "text/html"),
+    ("GET", "/about", "text/html"),
+    ("GET", "/blog/2024/03/how-to-train-your-sourdough-starter.html", "text/html"),
+    ("GET", "/products/category/garden-tools", "text/html"),
+    ("GET", "/wp-login.php", "*/*"),
+    ("GET", "/history/roman-aqueducts.html", "text/html"),
+    ("GET", "/api/v1/users?page=2", "application/json"),
+    ("GET", "/data/weather/stations.json", "*/*"),
+    ("GET", "/api/garden/tomato-yields.json", "*/*"),
+    ("POST", "/api/login", "application/json"),
 ];
 
 fn hrefs(html: &str) -> Vec<String> {
@@ -112,8 +112,8 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&out)?;
     let mut tsv = String::from("i\tpath\tkind\tbytes\ttokens\tsecs\tms_per_tok\tlinks\tinternal\tjson_links\twords\tclosed\tjson_valid\tkeys\tarrays\tints\tjson_html_links\tjson_json_links\ttitle_tokens\ttitle_secs\trelated\n");
     eprintln!("{run}: {} words in the JSON word list", words.words.len());
-    for (i, &(method, path, accept, body)) in REQUESTS.iter().enumerate() {
-        let req = Req { method: method.into(), path: path.into(), host: "example.com".into(), body: body.into(), title: None };
+    for (i, &(method, path, accept)) in REQUESTS.iter().enumerate() {
+        let req = Req::new(method, path, "example.com");
         let kind = Kind::of(path, accept);
         let mut text = String::new();
         let mut title_cols = String::from("\t\t\t");
@@ -129,7 +129,7 @@ fn main() -> Result<()> {
                 (ps.article.tokens, ps.article.secs)
             }
             Kind::Json => {
-                text = JsonSlop::new(&words, &req.host, path, 16_000).with_titles(&titles).generate();
+                text = JsonSlop::new(&words, &req.host, &req.path, 16_000).with_titles(&titles).generate();
                 (0, t0.elapsed().as_secs_f64())
             }
             _ => anyhow::bail!("slopbench covers HTML and JSON only"),

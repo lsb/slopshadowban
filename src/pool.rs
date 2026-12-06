@@ -22,6 +22,10 @@ struct Shared {
     done: AtomicUsize,
     job: AtomicU64, // two halves of a fat pointer would need 128 bits; store a thin ptr to it
     sleepers: AtomicUsize,
+    /// The first panic of the current job's tasks, re-raised by the caller once every task has
+    /// finished. (Uncaught, a panic killed its worker, so `done` never reached n and the
+    /// caller spun forever; in the caller's own task it poisoned `caller` for all later jobs.)
+    panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
     lock: Mutex<()>,
     wake: Condvar,
 }
@@ -63,6 +67,7 @@ impl Pool {
             done: AtomicUsize::new(0),
             job: AtomicU64::new(0),
             sleepers: AtomicUsize::new(0),
+            panic: Mutex::new(None),
             lock: Mutex::new(()),
             wake: Condvar::new(),
         }));
@@ -84,7 +89,7 @@ impl Pool {
             (0..n).for_each(f);
             return;
         }
-        let _guard = self.caller.lock().unwrap(); // one job at a time
+        let guard = self.caller.lock().unwrap(); // one job at a time
         let s = self.shared;
         // Erase the lifetime: workers only dereference it while a task of this job is
         // unfinished, and we don't return until all tasks are done.
@@ -102,6 +107,11 @@ impl Pool {
         work(s, epoch);
         while s.done.load(Acquire) < n {
             std::hint::spin_loop();
+        }
+        let panic = s.panic.lock().unwrap().take();
+        drop(guard); // released before unwinding, so it isn't poisoned
+        if let Some(p) = panic {
+            std::panic::resume_unwind(p);
         }
     }
 }
@@ -122,7 +132,9 @@ fn work(s: &Shared, epoch: u64) {
         }
         // Task i of this epoch is unfinished, so the caller is still waiting and `job` is live.
         let f: &Job = unsafe { &**(s.job.load(Relaxed) as *const *const Job) };
-        f(i as usize);
+        if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(i as usize))) {
+            s.panic.lock().unwrap().get_or_insert(p);
+        }
         s.done.fetch_add(1, Release);
     }
 }
@@ -215,5 +227,43 @@ mod tests {
         stop.store(true, Relaxed);
         hogs.into_iter().for_each(|h| h.join().unwrap());
         assert_eq!(bad, 0, "rounds where tasks were lost, repeated or out of range");
+    }
+
+    /// A panicking task must surface as a panic of `par_for` (so the server's spawn_blocking
+    /// reports it), without hanging and without breaking later jobs. Every task index panics
+    /// once, so both the caller's own tasks and workers' tasks are covered.
+    #[test]
+    fn panic_in_task_is_contained() {
+        super::init(4);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut caught = 0;
+            for bad in 0..64usize {
+                let r = std::panic::catch_unwind(|| {
+                    super::par_for(64, &|i| {
+                        if i == bad {
+                            panic!("task {i}");
+                        }
+                    })
+                });
+                caught += r.is_err() as usize;
+                let n = AtomicU32::new(0);
+                let ok = std::panic::catch_unwind(|| {
+                    super::par_for(64, &|_| {
+                        n.fetch_add(1, Relaxed);
+                    })
+                });
+                if ok.is_err() || n.load(Relaxed) != 64 {
+                    tx.send(Err(format!("job after panic {bad} failed"))).unwrap();
+                    return;
+                }
+            }
+            tx.send(Ok(caught)).unwrap();
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+            Ok(Ok(caught)) => assert_eq!(caught, 64, "every panic reaches the caller"),
+            Ok(Err(e)) => panic!("{e}"),
+            Err(_) => panic!("par_for hung after a panicking task"),
+        }
     }
 }

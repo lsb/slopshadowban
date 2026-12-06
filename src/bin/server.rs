@@ -31,7 +31,6 @@ struct Config {
     min_tokens: usize,
     temp: f32,
     top_p: f32,
-    max_body_bytes: usize,
     variant: String,
     link_rate: f64,
 }
@@ -85,7 +84,7 @@ async fn main() -> Result<()> {
         words: Words::builtin(),
         titles: Titles::new(5000),
         pool: SnippetPool::builtin(2000),
-        cfg: Config { max_tokens, min_tokens, temp, top_p, max_body_bytes: 2048, variant, link_rate: 0.12 },
+        cfg: Config { max_tokens, min_tokens, temp, top_p, variant, link_rate: 0.12 },
         slots: Semaphore::new(max_concurrent),
         next_id: AtomicU64::new(1),
     });
@@ -98,14 +97,14 @@ async fn main() -> Result<()> {
 
 async fn handle(AxState(app): AxState<Arc<App>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let id = app.next_id.fetch_add(1, Ordering::Relaxed);
-    let (parts, body) = req.into_parts();
-    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap_or_default();
-    let uri = parts.uri.to_string();
+    let (parts, _body) = req.into_parts();
     let accept = parts.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("");
     let kind = Kind::of(parts.uri.path(), accept);
-    let host = parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("example.com").to_string();
-    let b = &body[..body.len().min(app.cfg.max_body_bytes)];
-    let sreq = Req { method: parts.method.to_string(), path: uri.clone(), host, body: String::from_utf8_lossy(b).into_owned(), title: None };
+    let host = parts.headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    // Only the path (not `uri.to_string()`: absolute-form requests carry scheme and host),
+    // reduced to known-good characters like the host and method.
+    let sreq = Req::new(parts.method.as_str(), parts.uri.path(), host);
+    let uri = sreq.path.clone();
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.content_type()));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

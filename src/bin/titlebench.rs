@@ -28,7 +28,7 @@ fn main() -> Result<()> {
     for page in PAGES {
         let mut counts = Vec::new();
         for seed in 0..seeds {
-            let req = Req { method: "GET".into(), path: "/".into(), host: "example.com".into(), body: String::new(), title: Some(page.to_string()) };
+            let req = Req { title: Some(page.to_string()), ..Req::new("GET", "/", "example.com") };
             let (t, s) = slop.related_titles_with(&variant, &req, 12, 400, seed)?;
             runs += 1;
             zero += (t.is_empty()) as usize;

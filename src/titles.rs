@@ -6,7 +6,7 @@
 //! that URL gets the exact title back (from the slug index, or by un-slugging).
 
 use crate::jsonslop::{Rng, hash};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 pub const SECTIONS: &[&str] = &["blog", "guides", "articles", "learn", "topics", "resources", "news", "how-to", "features", "library"];
@@ -117,9 +117,14 @@ pub fn mentions(title: &str, word: &str) -> bool {
 struct Inner {
     /// Bounded list of titles to link to from anywhere (JSON, pages without related titles).
     list: Vec<String>,
+    /// Slug -> index in `list`, for the titles currently in it.
+    listed: HashMap<String, u32>,
+    /// Word -> indices of the titles in `list` that contain it (kept exact on replacement).
     by_word: HashMap<String, Vec<u32>>,
-    /// Every title ever linked to, so its URL resolves back to the exact title.
+    /// Recently linked titles (bounded, oldest dropped first), so a link's URL resolves back
+    /// to the exact title; older URLs fall back to un-slugging.
     by_slug: HashMap<String, String>,
+    slug_order: VecDeque<String>,
 }
 
 /// Site-wide store of the titles the model has written.
@@ -131,29 +136,47 @@ pub struct Titles {
 
 impl Titles {
     pub fn new(cap: usize) -> Self {
-        Titles { inner: Mutex::new(Inner { list: Vec::new(), by_word: HashMap::new(), by_slug: HashMap::new() }), cap, slug_cap: cap * 20 }
+        let inner = Inner { list: Vec::new(), listed: HashMap::new(), by_word: HashMap::new(), by_slug: HashMap::new(), slug_order: VecDeque::new() };
+        Titles { inner: Mutex::new(inner), cap, slug_cap: cap * 20 }
     }
 
     pub fn add(&self, title: &str, rng: &mut Rng) {
         let slug = slugify(title);
         let mut g = self.inner.lock().unwrap();
-        if g.by_slug.contains_key(&slug) {
+        if g.listed.contains_key(&slug) {
             return;
         }
-        if g.by_slug.len() < self.slug_cap {
-            g.by_slug.insert(slug, title.to_string());
+        if g.by_slug.insert(slug.clone(), title.to_string()).is_none() {
+            g.slug_order.push_back(slug.clone());
+            if g.slug_order.len() > self.slug_cap {
+                let old = g.slug_order.pop_front().unwrap();
+                g.by_slug.remove(&old);
+            }
         }
         let i = if g.list.len() < self.cap {
             g.list.push(title.to_string());
             g.list.len() - 1
         } else {
-            // Replace a random entry; its word-index entries go stale and are checked on lookup.
+            // Replace a random entry and drop it from the indexes.
             let i = rng.next() as usize % g.list.len();
-            g.list[i] = title.to_string();
+            let old = std::mem::replace(&mut g.list[i], title.to_string());
+            g.listed.remove(&slugify(&old));
+            for w in words_of(&old) {
+                if let Some(v) = g.by_word.get_mut(&w) {
+                    v.retain(|&j| j != i as u32);
+                    if v.is_empty() {
+                        g.by_word.remove(&w);
+                    }
+                }
+            }
             i
         };
+        g.listed.insert(slug, i as u32);
         for w in words_of(title) {
-            g.by_word.entry(w).or_default().push(i as u32);
+            let v = g.by_word.entry(w).or_default();
+            if v.last() != Some(&(i as u32)) {
+                v.push(i as u32); // a word repeated in one title is indexed once
+            }
         }
     }
 
@@ -184,13 +207,7 @@ impl Titles {
         let w = word.to_ascii_lowercase();
         let g = self.inner.lock().unwrap();
         let v = g.by_word.get(&w)?;
-        for _ in 0..4 {
-            let t = &g.list[v[rng.next() as usize % v.len()] as usize];
-            if mentions(t, &w) {
-                return Some(t.clone());
-            }
-        }
-        None
+        Some(g.list[v[rng.next() as usize % v.len()] as usize].clone())
     }
 }
 
@@ -230,5 +247,33 @@ mod tests {
         }
         assert_eq!(t.len(), 10, "bounded");
         assert_eq!(t.for_path(&url), "Garden Design Tips & Pro Tricks for Beginners", "slug index keeps it");
+    }
+
+    /// Churn far past both caps: the word index must stay proportional to the list, lookups
+    /// must keep finding titles, and the list must never hold the same title twice.
+    #[test]
+    fn bounded_under_churn() {
+        let t = Titles::new(50); // slug cap 1000
+        let mut rng = Rng::new(7);
+        let title = |i: usize| format!("Notes on Topic{i} and Common Gardening Words");
+        for i in 0..20_000 {
+            t.add(&title(i), &mut rng);
+        }
+        let g = t.inner.lock().unwrap();
+        let entries: usize = g.by_word.values().map(Vec::len).sum();
+        assert!(entries <= 50 * 5, "word index has {entries} entries for a 50-title list");
+        assert!(g.by_slug.len() <= 1000, "slug index has {} entries", g.by_slug.len());
+        drop(g);
+        let hits = (0..200).filter(|_| t.about("gardening", &mut rng).is_some()).count();
+        assert_eq!(hits, 200, "every lookup of a word all titles share finds one");
+        // Re-adding titles still in the list must not duplicate them.
+        let listed: Vec<String> = t.inner.lock().unwrap().list.clone();
+        for s in &listed {
+            t.add(s, &mut rng);
+        }
+        let mut now: Vec<String> = t.inner.lock().unwrap().list.clone();
+        now.sort();
+        now.dedup();
+        assert_eq!(now.len(), 50, "list holds duplicates");
     }
 }

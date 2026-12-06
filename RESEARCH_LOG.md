@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-05, after step 9)
+## Current state (updated 2026-12-05, after step 10)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -15,6 +15,9 @@ int8 weights with f16 scales per 128, f16 `lm_head`/embedding, int8 n-gram table
 step 6). KL vs f32 0.00075.
 
 **Server** (`server`): every request gets a 200.
+- Input: only the method (A–Z), the URL path without query (`A-Za-z0-9/_.-`) and the Host
+  header (`A-Za-z0-9.-:`) are used, each reduced to those characters (`Req::new`); headers and
+  bodies are otherwise ignored (step 10).
 - HTML: page frame sent at once → model writes ~12 related titles (the link targets) → model
   writes a Markdown article, rendered and woven with links as it streams → sidebar/footer link
   lists and glued-on snippet paragraphs (steps 8–9).
@@ -35,7 +38,9 @@ step 6). KL vs f32 0.00075.
 
 **Open:** decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
 share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
-`sdot` support on the Pi unverified; non-HTML/JSON responses untuned.
+`sdot` support on the Pi unverified; non-HTML/JSON responses untuned; images/fonts
+(`/favicon.ico`) get a full 3.5 s HTML page; the wait queue for model slots is unbounded (both
+step 10, left as is pending a decision).
 
 ---
 
@@ -575,3 +580,71 @@ automaton; JSON is procedural); `Words::from_tokenizer`; the titles t1 prompt; s
 v1/v2/`--json llm` modes. The v1/v2/LLM-JSON measurements above stay as written; the code is in
 commit 93b10b5 and earlier. Check: slopbench after the cleanup gives the same token, link and
 title counts as before it on all 6 pages (same seeds).
+
+---
+
+## 2026-12-05 — Step 10: Adversarial review — input allowlist, bounded title index, pool panics
+
+A review of the server code, then each finding reproduced (live request, failing test or
+measurement) before changing anything. Server runs below: HEAD 5b24736 binary on
+127.0.0.1:18080, then the fixed build.
+
+### Measured: client input reached the page and the prompt
+| attack | before | after |
+|---|---|---|
+| `Host: x</title><script>alert(1)</script>` | `<title>B \| x</title><script>alert(1)</script></title>` (also in the header link and footer) | `<title>B \| x-title-script-alert-1-script-</title>` |
+| request target `/a"onmouseover="alert(1)/b` (hyper accepts `"`) | breadcrumb `<a href="/a"onmouseover="alert(1)/">` | `<a href="/a-onmouseover-alert-1-/">` |
+| absolute-form `GET http://evil.test/foo/bar.html` | breadcrumbs `/http:/`, `/http:/evil.test/`, … (path was `uri.to_string()`) | `Home › Foo` |
+| `Host: zz<eos>` into the system prompt | the tokenizer matches added tokens inside text: `…z<eos>x</think>y<bos>` → ids 2, 4099, 1. `defang` only split `<\|`…`\|>` | no `<` reaches the prompt |
+
+Fix: instead of escaping known-bad sequences, keep known-good characters. `Req::new` keeps the
+method if it is 1–16 ASCII capitals (else `GET`), the path without query from `A-Za-z0-9/_.-`
+(≤ 200 bytes), the host from `A-Za-z0-9.-:` (≤ 100 bytes, else `example.com`); each run of
+other characters becomes one `-`. `defang` and the never-used request body (`Req.body`,
+`{body}`, the 1 MB body read) are deleted. Test `slop::tests::hostile_requests_are_reduced_to_plain_text`
+also checks the rendered prompt has no `<` beyond the chat template's own. Behavior change: the
+query string no longer seeds JSON (`/api/v1/users?page=2` now gives the same document as
+`/api/v1/users`).
+
+### Measured: the site-wide title store grew without bound
+`Titles` capped the list at 5,000 but every `add` appended to the word index and never removed
+the replaced title's entries. Test `titles::tests::bounded_under_churn` (list cap 50, 20,000
+adds): **100,000 word-index entries for a 50-title list** before the fix. Also, once the slug
+index hit its cap (20× the list) new slugs were no longer stored, and dedup checked only the slug
+index, so titles added after that could enter the list twice and their URLs resolved by
+un-slugging; a title evicted from the list could never return. Fix: the index is exact (a
+replaced title's entries are removed; `about` no longer needs its 4 stale-entry retries), dedup
+is against the titles in the list, and the slug index drops its oldest entry when full. Test
+passes (≤ 250 entries, 200/200 lookups hit, no duplicates).
+
+### Measured: a panicking task broke the thread pool
+Test `pool::tests::panic_in_task_is_contained` (each of 64 task indices panics once, then a
+normal job must run):
+- panic in the caller's own task: it unwound out of `run` holding `caller`, poisoning it, so the
+  next job panicked ("job after panic 0 failed"): every later request would fail.
+- panic in a worker's task: the worker died without counting the task done; the caller spun
+  forever (test timed out at 20 s).
+Fix: tasks run under `catch_unwind`; the first payload is kept and re-raised by the caller after
+all tasks finished and the lock is released, so `spawn_blocking` reports a panic for that one
+request and the pool keeps working. Test passes; `jobs_never_mix` still passes.
+
+### Measured: control tokens in sampling (not a problem with current settings)
+The sampler suppressed only ids ≥ 4100; `<pad>` `<bos>` `<|im_start|>` `<think>` `</think>` were
+sampleable. Probe (temporary, removed): over the 6 slopbench pages, 6,614 sampled steps
+(titles + articles), the probability on those five ids was at most 4.2e-5 per step, 1.75e-4
+summed; none sampled, and top-p 0.9 excludes them anyway. Masked anyway (one line), since
+`--top-p 1` or a higher temperature would make them reachable.
+
+### Measured, not changed (decision pending)
+- `/favicon.ico` (and any unknown extension: images, fonts) → 200 `text/html`, 18 KB, 3.5 s of
+  model time. Browsers request it with every page.
+- 24 concurrent HTML requests: headers in ~1 ms each, bodies wait for one of 4 slots; the last
+  finished after 112 s (24 pages in 112 s = 4.7 s/page: the 4 slots share one thread pool). The
+  queue has no bound beyond file descriptors; for a tarpit, slow queued connections may be
+  the point.
+
+### Regression check
+slopbench (same seeds) before vs after all of the above: the 6 HTML pages and JSON 07–09 are
+byte-identical; JSON 06 differs only because its query string no longer seeds it. Decode
+ms/token 3.48–5.11 after vs 3.78–5.17 before (no difference visible through the
+known noise). All 16 lib tests pass.

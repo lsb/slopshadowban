@@ -55,16 +55,48 @@ impl Kind {
     }
 }
 
-/// What the model gets to know about a request.
+/// What the model gets to know about a request. Build it with `Req::new`, which keeps only
+/// known-good characters, so nothing a client sends can become markup in the page or a
+/// control token (`<eos>`, `<|im_end|>`, `</think>`…) in the prompt.
 #[derive(Clone, Debug)]
 pub struct Req {
     pub method: String,
-    /// path and query
+    /// The URL path only (no query), from the characters `A-Za-z0-9/_.-`.
     pub path: String,
+    /// From the characters `A-Za-z0-9.-:`.
     pub host: String,
-    pub body: String,
     /// Page title; derived from the path when absent.
     pub title: Option<String>,
+}
+
+/// Keep characters in `ok`; each run of other characters becomes one '-'. At most `max` bytes.
+fn allow(s: &str, ok: impl Fn(char) -> bool, max: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.len() >= max {
+            break;
+        }
+        if ok(c) {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out
+}
+
+impl Req {
+    pub fn new(method: &str, path: &str, host: &str) -> Self {
+        let method = if !method.is_empty() && method.len() <= 16 && method.bytes().all(|b| b.is_ascii_uppercase()) { method } else { "GET" };
+        let path = allow(path.split('?').next().unwrap_or(""), |c| c.is_ascii_alphanumeric() || "/_.-".contains(c), 200);
+        let host = allow(host, |c| c.is_ascii_alphanumeric() || ".-:".contains(c), 100);
+        Req {
+            method: method.to_string(),
+            path: if path.starts_with('/') { path } else { format!("/{path}") },
+            host: if host.is_empty() { "example.com".to_string() } else { host },
+            title: None,
+        }
+    }
 }
 
 pub struct Params {
@@ -95,7 +127,7 @@ pub enum Flow {
 }
 
 /// A prompt: system text, user text and the start of the assistant's reply.
-/// `{host}`, `{path}`, `{method}`, `{kind}`, `{body}`, `{title}` are substituted.
+/// `{host}`, `{path}`, `{method}`, `{kind}`, `{title}` are substituted.
 pub struct Prompt {
     pub system: &'static str,
     pub user: &'static str,
@@ -137,12 +169,10 @@ pub fn prompt_for(variant: &str, kind: Kind) -> Option<Prompt> {
     })
 }
 
-/// Keep clients from injecting ChatML control tokens (`<|im_start|>` etc.) into the prompt.
-pub fn defang(s: &str) -> String {
-    s.replace("<|", "<\u{200B}|").replace("|>", "|\u{200B}>")
-}
-
 const SPECIAL: [u32; 7] = [0, 1, 2, 4096, 4097, 4098, 4099];
+/// Special tokens other than the two that end generation (`<eos>`, `<|im_end|>`): `<pad>`,
+/// `<bos>`, `<|im_start|>`, `<think>`, `</think>`.
+const CONTROL: [u32; 5] = [0, 1, 4096, 4098, 4099];
 
 pub struct Slop {
     pub model: Model,
@@ -162,7 +192,7 @@ impl Slop {
         Ok(Slop { model, tok, angle })
     }
 
-    pub fn render(&self, variant: &str, req: &Req, kind: Kind) -> Result<(String, String, bool)> {
+    pub fn render(variant: &str, req: &Req, kind: Kind) -> Result<(String, String, bool)> {
         let p = prompt_for(variant, kind).ok_or_else(|| anyhow::anyhow!("no prompt variant {variant:?}"))?;
         let title = req.title.clone().unwrap_or_else(|| crate::htmlslop::title_from_path(&req.path));
         let fill = |t: &str| {
@@ -171,13 +201,12 @@ impl Slop {
                 .replace("{path}", &req.path)
                 .replace("{method}", &req.method)
                 .replace("{kind}", kind.name())
-                .replace("{body}", &req.body)
         };
         let prefill = p.prefill.to_string();
         let text = format!(
             "<|im_start|>system\n{}\n\n/no_think<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n{}",
-            defang(&fill(p.system)),
-            defang(&fill(p.user)),
+            fill(p.system),
+            fill(p.user),
             prefill
         );
         Ok((text, prefill, p.text_only))
@@ -187,7 +216,7 @@ impl Slop {
     /// (the prefill first). `sink` returns false when the client is gone.
     pub fn respond(&self, variant: &str, req: &Req, kind: Kind, p: &Params, sink: &mut dyn FnMut(&str) -> Flow) -> Result<Stats> {
         let t0 = Instant::now();
-        let (prompt, prefill, text_only) = self.render(variant, req, kind)?;
+        let (prompt, prefill, text_only) = Self::render(variant, req, kind)?;
         let mut ids = self.tok.encode(prompt, false).map_err(anyhow::Error::msg)?.get_ids().to_vec();
         let budget = self.model.max_context.saturating_sub(p.max_tokens).max(64);
         if ids.len() > budget {
@@ -222,6 +251,9 @@ impl Slop {
             if step < p.min_tokens {
                 masked[IM_END as usize] = f32::NEG_INFINITY;
                 masked[EOS as usize] = f32::NEG_INFINITY;
+            }
+            for id in CONTROL {
+                masked[id as usize] = f32::NEG_INFINITY; // never text, and not a way to stop
             }
             let next = sampler.sample(&masked);
             if next == IM_END || next == EOS {
@@ -282,5 +314,26 @@ impl Slop {
         }
         out.truncate(n);
         Ok((out, stats))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostile_requests_are_reduced_to_plain_text() {
+        let r = Req::new("G<E>T", "/a\"onmouseover=\"alert(1)/b<eos></think>.html?x=<script>", "x</title><script>alert(1)</script><eos>:80");
+        assert_eq!(r.method, "GET");
+        assert_eq!(r.path, "/a-onmouseover-alert-1-/b-eos-/think-.html");
+        assert_eq!(r.host, "x-title-script-alert-1-script-eos-:80");
+        assert_eq!(Req::new("GET", "", "").host, "example.com");
+        assert!(Req::new("GET", &"/a".repeat(1000), "h").path.len() <= 200);
+        // The prompt's only '<' are the chat template's own.
+        for kind in [Kind::Html, Kind::Text] {
+            let (text, _, _) = Slop::render("v3", &r, kind).unwrap();
+            let (clean, _, _) = Slop::render("v3", &Req::new("GET", "/", "h"), kind).unwrap();
+            assert_eq!(text.matches('<').count(), clean.matches('<').count(), "{text}");
+        }
     }
 }
