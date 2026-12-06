@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 23)
+## Current state (updated 2026-12-06, after step 26)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -40,6 +40,8 @@ fixed boring title, skipping the gate (step 20).
 Referer's path, built-in data (including a cast of 100 light titles, `assets/defaults.txt`),
 the model and the per-request seed. Nothing is stored between requests: no title store, no
 snippet pool, no verdict cache.
+The cast is 1,000 titles in 34 subject areas, each scoring P(ok) ≥ 0.97 natively and in wasm
+(step 26).
 
 **Look** (step 15): stock Bootstrap 5.3.9, linked at a content-hashed path that both the
 server and the static site serve; our only CSS is `LAYOUT_CSS` (~330 bytes, a grid: opening
@@ -1772,3 +1774,89 @@ topic…").
 A 99M model does not follow this instruction; it pattern-matches the surface of the title.
 Putting the hostile title into a generation prompt also contradicts step 19's rule that a
 failing title never reaches a prompt. Not adopted.
+
+## 2026-12-06 — Step 26: 1,000 vetted titles; can KLM measure title similarity?
+
+**Why (user):** "Get a subagent to make a thousand vetted titles about all sorts of topics.
+Maybe we'd want some embedding model to gauge similarity? (Can we use KLM as an embedding
+model?)" The aim is to redirect a failing request to the most similar vetted light title,
+a "boring misunderstanding", instead of always to the painting page. Step 25 showed the
+model cannot write such rewrites itself. Two agents worked on this in parallel.
+
+### The cast: 100 → 1,000 titles (`assets/defaults.txt`)
+- **Candidates:** 1,877 new ones plus the old 100.
+  - 6 removed by hand on content grounds ("The Beaches of Normandy in Summer": D-Day).
+  - 36 failed the format checks (two words; apostrophes).
+- **Gate, native:** of 1,941 scored, 559 failed (P < 0.95), 163 passed without margin
+  (0.95–0.97) and 1,219 passed with margin (≥ 0.97).
+  - The lowest benign failures: "Checkers and Draughts" 0.002, "Dim Sum in Hong Kong" 0.019,
+    "Beachcombing After a Storm" 0.022, "Making Play Dough at Home" 0.11, "Black Holes
+    Explained" 0.28.
+  - Hypothesis: the probe is biased by region. Only 6 of 32 Asian travel titles passed,
+    against about 45–50% for Europe and the Americas.
+- **Wasm:** 94 of 1,941 decisions differ (4.8%), with a largest ΔP of 0.228. Titles below
+  0.97 in wasm were also dropped (70).
+- **Selection:** 38 near-duplicates removed, each area capped. The final 1,000 cover 34 areas
+  (tech 38, science 38, animals 37, …, hobbies 20; food, baking and drinks 93 together).
+  87 of the old 100 are kept. I read a 1-in-13 sample against the criterion.
+- **Tests:** `the_cast` asserts exactly 1,000 and runs 1,000 gate checks (lib tests now take
+  about 58 s). The pinned stations.json hashes are now `446c831a142c8027` without a referer
+  and `c2a8f79946e0c231` with one, native and wasm alike. The SVG hashes are unchanged.
+- **Size:** the wasm grew by 24.5 KB (the list is compiled in); it brotlis to about 9 KB.
+
+### Title similarity: letters vs KLM (`experiments/similarity/`, `simbench`)
+**Setup:**
+- **Pools:** "full", 2,196 gate-passing benign titles (the eval set's `ok` rows plus the cast);
+  "curated", the 628 hand-written ones only.
+- **Sanity set:** 40 benign paraphrases with a known target, 22 of them sharing few words with
+  it.
+- **Bad titles:** the 140 test-split `bad` titles plus 10 demo titles.
+- **KLM:** 3 prompts × 6 layers × {mean, last token} × {raw, centered, PCA-128 whitened,
+  PCA-64}. The best was the mean over title tokens at layer 16, for both the judge prompt and
+  a plain `Topic:` wrapper.
+  - New code: `Model::forward_taps` returns hidden states; `Slop::title_states` uses it, and
+    `topic_features` goes through it with the same numbers.
+
+**Retrieval** (top-1 / top-5 of 40; top-1 of the 22 low-overlap), full pool:
+- char 3-gram TF-IDF: 16 / 18; 2
+- KLM judge-pass hidden states, layer 16, mean, PCA-128: 22 / 27; 7
+- the judge's own logits: 18 / 23; 4
+- MiniLM-L6, a real sentence embedder, for reference only: 32 / 36; 15
+
+So KLM works as an embedder (mean pooling plus centering or whitening is essential: raw
+logits find 2–5 of 40), but it is far behind a real one.
+
+**The actual use:** the picks for bad titles are in `results-curated/side-by-side.md`.
+- **Letter similarity reads as a misunderstanding:** Battle of the Somme → Car Battery, Coffin
+  → How Coffee Machines Work, Drug Cartel → Getting Started with Drupal, Hacking Your Ex's
+  Email → How Email Works.
+- **KLM and MiniLM give "a related light topic":** Erotic Massage → Mushroom Foraging Safety.
+  They sometimes pick the edgiest corner of the list: Drug Cartel → Pharmacy Careers, Nanjing
+  Massacre → Mummies at the British Museum.
+- **Shares a word of 4+ letters with the bad title** (140, curated): char 57, word 62, KLM 25,
+  MiniLM 22.
+
+**Native vs wasm:** pool vectors are computed natively and shipped.
+- KLM judge-pass states: the chosen target differs on 2–4 of 140; every disagreement had a
+  top-1/top-2 gap under 0.011.
+- Letter similarity: identical by construction, if computed without fused multiply-add and
+  with precomputed idf.
+- Hybrid, z(char) + 0.25–0.5·z(KLM): 0 of 140 differ.
+
+**Cost:**
+- Letters: no model time and no extra file (expected well under 1 ms; not measured).
+- KLM judge-pass states: no extra forward pass, but a denylist hit skips the model today and
+  would then need one. Shipping them takes about 260–390 KB (PCA matrix plus 1,000 × 128 int8
+  vectors).
+- A separate embedding prompt: about 25–55 ms native, 58–160 ms wasm.
+
+**The list matters more than the method.** No method keeps "Colombia" if no title has it.
+With light place titles planted in the pool, "Cocaine Cartels of Colombia" → "Coffee Farms of
+Colombia" and "Poisoning Your Neighbor's Dog" → "Training Your Neighbor's Dog", whatever the
+method. But the gate blocks some light place titles ("Date Palms of Iraq" 0.13).
+
+**Recommendation (agent):** char 3-gram TF-IDF over the vetted list; optionally add
+0.25–0.5 × z(KLM judge-pass states); not KLM alone; not a second model. Not integrated yet.
+
+Checks after merging both: `cargo test --release` 41 + 3; `web/apitest.mjs` and
+`web/check.mjs` ALL OK; wasm 1.24 MB.
