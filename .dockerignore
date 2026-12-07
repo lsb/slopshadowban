@@ -1,0 +1,13 @@
+# Keep the build context small: no builds, experiments, or the 396 MB original weights.
+target
+dist
+web/pkg
+.git
+.claude
+golden
+golden-chat
+experiments
+reference
+docs
+models/KLM-1.6
+models/KLM-1.6-Chat/model.safetensors

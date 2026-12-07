@@ -121,6 +121,20 @@ reduced to a small set of safe characters, so nothing a client sends can reach t
 or the model's prompt as instructions. A referring page whose title fails the topic check is
 ignored.
 
+### On fly.io
+
+`Dockerfile` builds a small image (the server binary and the packed model) and `fly.toml`
+runs it as one machine that stops when idle and starts on the next request:
+
+```
+fly apps create slopshadowban      # once; then `fly ips allocate-v4 --shared` and `fly ips allocate-v6`
+fly deploy --ha=false
+```
+
+It uses a performance-2x machine: shared-CPU machines are as fast for a minute or two, then
+throttled to about a twentieth of that speed (measurements in `RESEARCH_LOG.md`, step 28).
+On x86_64 the model uses AVX2 kernels.
+
 ## Running it in a browser
 
 The browser version is the same site compiled to WebAssembly. The model runs in a Web Worker

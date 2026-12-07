@@ -1,0 +1,23 @@
+# fly.io: `fly deploy --ha=false` (one machine). It stops when idle and starts on the next
+# request, so it is billed only while running. Size: performance-2x, from the measurements in
+# RESEARCH_LOG.md step 28 (shared CPUs throttle to ~6% after a minute or two of generation).
+app = "slopshadowban"
+primary_region = "sjc"
+
+[processes]
+  app = "/app/server --listen 0.0.0.0:8080 --threads 2 --max-concurrent 2"
+
+[http_service]
+  internal_port = 8080
+  force_https = false
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 4
+    hard_limit = 32
+
+[[vm]]
+  size = "performance-2x"

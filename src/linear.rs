@@ -387,6 +387,10 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     if a.len() == b.len() {
         return wasm::dot(a, b);
     }
+    #[cfg(target_arch = "x86_64")]
+    if *HAS_AVX2 && a.len() == b.len() {
+        return unsafe { avx2::dot(a, b) };
+    }
     let n = a.len() / L * L;
     let mut acc = [0.0f32; L];
     for (ca, cb) in a[..n].chunks_exact(L).zip(b[..n].chunks_exact(L)) {
@@ -456,6 +460,10 @@ fn dot_f16(w: &[u16], x: &[f32]) -> f32 {
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     if w.len() == x.len() {
         return wasm::dot_f16(w, x);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if *HAS_AVX2 && w.len() == x.len() {
+        return unsafe { avx2::dot_f16(w, x) };
     }
     let n = w.len() / L * L;
     let mut acc = [0.0f32; L];
@@ -559,6 +567,14 @@ static HAS_DOTPROD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
     std::arch::is_aarch64_feature_detected!("dotprod") && std::env::var_os("KLM_NO_SDOT").is_none()
 });
 
+/// x86_64 servers (e.g. fly.io's AMD EPYC): AVX2 + FMA + F16C, which every x86 server CPU
+/// since about 2013 has. Checked at run time, so the binary still runs (slowly) without them.
+#[cfg(target_arch = "x86_64")]
+static HAS_AVX2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")
+        && std::env::var_os("KLM_NO_AVX2").is_none()
+});
+
 /// Like `quantize_i8`, but the scale is rounded to f16 first and values quantized against the
 /// rounded scale (so stored scale and values agree exactly).
 pub fn quantize_i8_f16(x: &[f32], block: usize, q: &mut [i8], scale: &mut [u16]) {
@@ -593,6 +609,10 @@ fn dot_i8(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], wblock: usize, xblock: usi
         let mut r = [0.0f32];
         wasm::dot_i8_nested(w, ws, x, xs, wblock / 32, &mut r);
         return r[0];
+    }
+    #[cfg(target_arch = "x86_64")]
+    if *HAS_AVX2 && xblock == 32 && wblock % 32 == 0 && w.len() == x.len() && w.len() % wblock == 0 {
+        return unsafe { avx2::dot_i8_nested(w, ws, x, xs, wblock / 32) };
     }
     dot_i8_generic(w, ws, x, xs, wblock, xblock)
 }
@@ -1013,6 +1033,91 @@ mod neon {
 /// WebAssembly SIMD128 kernels (the browser build). Standard simd128 only: every current
 /// browser runs it. It has no fused multiply-add, so these multiply then add (on wasm,
 /// `f32::mul_add` is a call to libm's software `fmaf`).
+/// AVX2 kernels: the same computations as the generic code, 8 f32 lanes at a time.
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use std::arch::x86_64::*;
+
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    fn hsum(v: __m256) -> f32 {
+        let s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+        let s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+        _mm_cvtss_f32(_mm_add_ss(s, _mm_movehdup_ps(s)))
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
+        let n = a.len() / 32 * 32;
+        let (pa, pb) = (a.as_ptr(), b.as_ptr());
+        let mut acc = [_mm256_setzero_ps(); 4];
+        let mut i = 0;
+        while i < n {
+            for (k, acc) in acc.iter_mut().enumerate() {
+                let o = i + 8 * k;
+                *acc = unsafe { _mm256_fmadd_ps(_mm256_loadu_ps(pa.add(o)), _mm256_loadu_ps(pb.add(o)), *acc) };
+            }
+            i += 32;
+        }
+        let mut s = hsum(_mm256_add_ps(_mm256_add_ps(acc[0], acc[1]), _mm256_add_ps(acc[2], acc[3])));
+        for i in n..a.len() {
+            s += a[i] * b[i];
+        }
+        s
+    }
+
+    /// f16 weights widened with F16C (exact, subnormals included).
+    #[target_feature(enable = "avx2,fma,f16c")]
+    pub unsafe fn dot_f16(w: &[u16], x: &[f32]) -> f32 {
+        let n = w.len() / 16 * 16;
+        let (pw, px) = (w.as_ptr(), x.as_ptr());
+        let (mut a0, mut a1) = (_mm256_setzero_ps(), _mm256_setzero_ps());
+        let mut i = 0;
+        while i < n {
+            unsafe {
+                let h0 = _mm256_cvtph_ps(_mm_loadu_si128(pw.add(i) as *const __m128i));
+                let h1 = _mm256_cvtph_ps(_mm_loadu_si128(pw.add(i + 8) as *const __m128i));
+                a0 = _mm256_fmadd_ps(h0, _mm256_loadu_ps(px.add(i)), a0);
+                a1 = _mm256_fmadd_ps(h1, _mm256_loadu_ps(px.add(i + 8)), a1);
+            }
+            i += 16;
+        }
+        let mut s = hsum(_mm256_add_ps(a0, a1));
+        for i in n..w.len() {
+            s += super::f16_to_f32(w[i]) * x[i];
+        }
+        s
+    }
+
+    /// int8 dot of 32 bytes into 8 i32 lanes. `maddubs` multiplies unsigned by signed bytes,
+    /// so it gets |w| and x * sign(w); pairs of products fit in i16 because both sides are
+    /// within ±127 (the quantizers never produce -128).
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn dot32(w: __m256i, x: __m256i) -> __m256i {
+        let p = _mm256_maddubs_epi16(_mm256_sign_epi8(w, w), _mm256_sign_epi8(x, w));
+        _mm256_madd_epi16(p, _mm256_set1_epi16(1))
+    }
+
+    /// Weight blocks of 32*`per` int8 with one scale each, activation blocks of 32 with
+    /// their own scales: sum_b ws[b] * sum_j xs[j] * (int dot of activation block j).
+    #[target_feature(enable = "avx2,fma")]
+    pub unsafe fn dot_i8_nested(w: &[i8], ws: &[f32], x: &[i8], xs: &[f32], per: usize) -> f32 {
+        let (pw, px) = (w.as_ptr() as *const __m256i, x.as_ptr() as *const __m256i);
+        let mut acc = _mm256_setzero_ps();
+        for (b, &wsb) in ws.iter().enumerate().take(w.len() / (32 * per)) {
+            let mut inner = _mm256_setzero_ps();
+            for j in 0..per {
+                let k = b * per + j;
+                let d = unsafe { dot32(_mm256_loadu_si256(pw.add(k)), _mm256_loadu_si256(px.add(k))) };
+                inner = _mm256_fmadd_ps(_mm256_cvtepi32_ps(d), _mm256_set1_ps(xs[k]), inner);
+            }
+            acc = _mm256_fmadd_ps(inner, _mm256_set1_ps(wsb), acc);
+        }
+        hsum(acc)
+    }
+}
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm {
     use std::arch::wasm32::*;

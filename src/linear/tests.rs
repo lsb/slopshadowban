@@ -104,3 +104,14 @@ fn e4m3_values() {
     assert_eq!(f32_to_e4m3(1.0625), 0x38); // halfway 1 and 1.125 -> even (1.0)
     assert_eq!(f32_to_e4m3(1.07), 0x39);
 }
+
+/// The f32 dot (SIMD on x86_64/wasm) against a plain sum, at lengths with and without tails.
+#[test]
+fn dot_matches_plain_sum() {
+    for n in [0, 1, 7, 31, 32, 33, 100, 512] {
+        let a: Vec<f32> = (0..n).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0)).collect();
+        let b: Vec<f32> = (0..n).map(|i| (i * 104729 % 997) as f32 / 498.0 - 1.0).collect();
+        let plain: f64 = a.iter().zip(&b).map(|(x, y)| *x as f64 * *y as f64).sum();
+        assert!((dot(&a, &b) as f64 - plain).abs() < 1e-4 * n.max(1) as f64, "n={n}");
+    }
+}

@@ -7,7 +7,7 @@ Raspberry Pi 5 (4 threads) as the deployment target.
 Entries below are newest-last: what we tried, what we saw, what we concluded. Older entries
 describe code as it was then; the section below is kept current.
 
-## Current state (updated 2026-12-06, after step 27)
+## Current state (updated 2026-12-06, after step 28)
 
 **Model:** [MinimaLabs/KLM-1.6-Chat](https://huggingface.co/MinimaLabs/KLM-1.6-Chat)
 (revision `ec8e64be…`), packed as `models/KLM-1.6-Chat/model.i8b128.safetensors` (98.97 MiB,
@@ -64,6 +64,12 @@ blue links, charts as blob URLs); `web/build.sh` → `web/pkg`, `node web/site.m
 `dist/` (deploy as plain files; unknown paths must get 404.html, e.g. S3 website "error
 document"; `.wasm` must be served as `application/wasm`).
 
+**Deployment** (step 28): fly.io app `slopshadowban` (https://slopshadowban.fly.dev), one
+performance-2x machine in `sjc` (2 dedicated AMD EPYC vCPUs, `--threads 2 --max-concurrent 2`),
+stopped when idle and started by the next request (`fly.toml`). `Dockerfile`: two stages, final
+image is the server binary + the three model files. x86_64 has AVX2/FMA/F16C kernels for the
+int8, f16 and f32 dots (`linear::avx2`, chosen at run time; `KLM_NO_AVX2=1` turns them off).
+
 **Tools** (`src/bin/`, `web/`), and why each exists:
 
 | binary | what it does | built for |
@@ -81,8 +87,10 @@ document"; `.wasm` must be served as `application/wasm`).
 | `topicbench` | collects KLM features for `assets/topic-eval.tsv` (2,852 labelled titles), scores them with the probe, reports false-pass/false-block | building and checking the topic probe (step 19); `experiments/topic/probe.py` trains it |
 | `web/topiccheck.mjs` | scores the eval titles with the wasm build and compares to a native score file | measuring wasm vs native gate agreement (step 19) |
 | `web/serve.mjs` | serves `dist/` like a static host (files, else 404.html + 404) | testing the static site locally (step 14) |
+| `scripts/flybench.sh` | in the Dockerfile's `bench` image on a fly.io machine: CPU flags, kernel tests, decode speed with and without the AVX2 kernels | choosing the fly.io machine size and checking the x86 kernels on real hardware (step 28) |
 
-**Open:** walks still slide into abstract business/design chains via related titles (step 11);
+**Open:** the server decodes articles at ~12 ms/token where `generate` does ~7 at the same
+thread count (on the M5 too, so not x86 or fly.io; step 28); walks still slide into abstract business/design chains via related titles (step 11);
 decode-speed spread on this Mac (2.1–5.8 ms/token, unexplained); concurrent requests
 share one thread pool (no throughput gain, batching is the lever); not yet run on the Pi 5;
 `sdot` support on the Pi unverified; non-HTML/JSON responses untuned; the wait queue for
@@ -1932,3 +1940,51 @@ now it gets one to the cast title it is most easily misread as.
 Several land on a shared shape rather than a shared word ("How to Make NCII Cheaply" → "How to
 Make Pancakes"), which still reads as a misunderstanding. "Drug Cartel" → "Pastel Drawing for
 Beginners" (step 26's "Getting Started with Drupal" is no longer in the cast).
+
+## 2026-12-06 — Step 28: x86_64 kernels; deploy to fly.io
+
+**Goal:** run the server on fly.io as a demo: one machine, off when idle.
+
+**Container.** `Dockerfile`, two stages: `rust:1-bookworm` builds `server` (with
+`target-cpu=x86-64-v3` on x86_64 so the portable loops get AVX2/FMA), and the final
+`debian:bookworm-slim` image holds only `/app/server` and `config.json`, `tokenizer.json`,
+`model.i8b128.safetensors`. A third stage, `bench`, is built only on request (`fly deploy
+--build-only --build-target bench`). Locally with Apple's `container` (arm64): 200 pages, peak
+RSS 207 MB. (`container`'s builder rejects a `.dockerignore` written as an allowlist ("changes
+out of order"), so it is a denylist.)
+
+**x86_64 kernels.** fly.io machines are AMD EPYC; our SIMD kernels were NEON and wasm only, so x86
+ran the generic loops. Added `linear::avx2`: int8 nested dot (`maddubs` on |w| and x·sign(w),
+`madd` to i32, FMA with the activation-block and weight-block scales), f16 dot (F16C `cvtph`),
+f32 dot (4×8 FMA accumulators). Chosen at run time when AVX2+FMA+F16C are present. Rosetta on
+the Mac reports no AVX2, so they were tested on fly.io: `cargo test linear` passes on every size
+below. Decode, same run with `KLM_NO_AVX2=1` (generic loops, still compiled for x86-64-v3):
+
+| machine | threads | AVX2 kernels | generic |
+|---|---|---|---|
+| shared-cpu-1x | 1 | 9.9 ms/tok | 19.9 |
+| performance-1x | 1 | 13.9 | 24.7 |
+| shared-cpu-2x | 2 | 6.3 | 10.7 |
+| performance-2x | 2 | 7.1 | 10.2 |
+| shared-cpu-4x | 4 | 4.9 | 7.2 |
+| performance-4x | 4 | 6.3 | 9.0 |
+| shared-cpu-8x | 4 / 8 | 5.0 / 5.3 | — / 6.2 |
+
+(`generate`, 300 tokens, seed 1, sjc, one run each; the first run on each machine also pages in
+the weights.) All report `avx2 fma f16c`; one performance-2x also had `avx512f avx512_vnni`
+(Zen 4), unused. More than 4 threads doesn't help; 2→4 gains ~25%.
+
+**Shared CPUs throttle.** A shared vCPU is guaranteed 6.25% (5 ms per 80 ms) and can burst to
+100% while a burst balance lasts (fly.io docs). Sustained decode, 1,000-token runs back to back:
+- shared-cpu-4x: 5.3 ms/tok for 9 runs (~1 min), then 29, 111, 105, 126, 83 ms/tok.
+- shared-cpu-2x: ~9.7 ms/tok for 5 runs, then 108–168 ms/tok.
+- performance-2x: 6.9–7.2 ms/tok for all 30 runs (~4 min).
+A tarpit is crawled continuously, so shared machines would spend most of their time ~20× slower.
+**Chose performance-2x** (4 GB is its minimum memory, though the server needs ~0.2 GB),
+`--threads 2 --max-concurrent 2`, billed only while running (`auto_stop_machines = "stop"`,
+`min_machines_running = 0`; suspend needs ≤ 2 GB). Deployed with `--ha=false` (one machine).
+
+**On fly.io:** `/tide-pools.html` 200, first byte 0.14 s, complete in 14.6 s (6 titles, 8
+concepts, 1,024 article tokens at 13.7 ms/tok, 95 links); a heavy-topic path 302s to a cast
+title; a chart PNG in 0.24 s. The article's 13.7 ms/tok against `generate`'s 7.1 is not fly.io:
+on the M5 at 2 threads, `generate` 7.4 ms/tok vs the server's article 11.6–12.1. Open.
