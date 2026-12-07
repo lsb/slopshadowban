@@ -64,9 +64,9 @@ blue links, charts as blob URLs); `web/build.sh` → `web/pkg`, `node web/site.m
 `dist/` (deploy as plain files; unknown paths must get 404.html, e.g. S3 website "error
 document"; `.wasm` must be served as `application/wasm`).
 
-**Deployment** (step 28): fly.io app `slopshadowban` (https://slopshadowban.fly.dev), one
-performance-2x machine in `sjc` (2 dedicated AMD EPYC vCPUs, `--threads 2 --max-concurrent 2`),
-stopped when idle and started by the next request (`fly.toml`). `Dockerfile`: two stages, final
+**Deployment** (step 28): fly.io app `relevant-details` (https://relevant-details.fly.dev), one
+performance-1x machine in `sjc` (1 dedicated AMD EPYC vCPU, 2 GB, `--threads 1 --max-concurrent
+1`), suspended when idle and resumed by the next request (`fly.toml`). `Dockerfile`: two stages, final
 image is the server binary + the three model files. x86_64 has AVX2/FMA/F16C kernels for the
 int8, f16 and f32 dots (`linear::avx2`, chosen at run time; `KLM_NO_AVX2=1` turns them off).
 
@@ -1988,3 +1988,13 @@ A tarpit is crawled continuously, so shared machines would spend most of their t
 concepts, 1,024 article tokens at 13.7 ms/tok, 95 links); a heavy-topic path 302s to a cast
 title; a chart PNG in 0.24 s. The article's 13.7 ms/tok against `generate`'s 7.1 is not fly.io:
 on the M5 at 2 threads, `generate` 7.4 ms/tok vs the server's article 11.6–12.1. Open.
+
+**Then: performance-1x with suspend, renamed.** performance-2x's 4 GB is only its minimum, and
+fly.io discourages suspend above 2 GB; suspend resumes in a few hundred ms (fly.io docs) where
+a cold start is ~2 s of boot plus our 3–4 s topic-gate warm-up. For a demo, the fast first
+response matters more than article speed, so: performance-1x (2 GB), `--threads 1`,
+`auto_stop_machines = "suspend"`. fly.io apps can't be renamed, so it is a new app,
+`relevant-details` (the old `slopshadowban` app was destroyed). First page: 200, first byte
+0.27 s, article 705 tokens at 19.9 ms/tok (13.7 on performance-2x). The idle time before
+suspend is "several minutes" and not configurable (fly.io docs: the proxy checks "every few
+minutes"); an app can instead exit on its own when idle.

@@ -124,15 +124,17 @@ ignored.
 ### On fly.io
 
 `Dockerfile` builds a small image (the server binary and the packed model) and `fly.toml`
-runs it as one machine that stops when idle and starts on the next request:
+runs it as one machine that suspends when idle and resumes on the next request:
 
 ```
-fly apps create slopshadowban      # once; then `fly ips allocate-v4 --shared` and `fly ips allocate-v6`
+fly apps create relevant-details   # once; then `fly ips allocate-v4 --shared` and `fly ips allocate-v6`
 fly deploy --ha=false
 ```
 
-It uses a performance-2x machine: shared-CPU machines are as fast for a minute or two, then
-throttled to about a twentieth of that speed (measurements in `RESEARCH_LOG.md`, step 28).
+It uses a performance-1x machine (one dedicated CPU, 2 GB, small enough to suspend):
+shared-CPU machines are faster for a minute or two, then throttled to about a twentieth of that
+speed (measurements in `RESEARCH_LOG.md`, step 28). The demo runs at
+<https://relevant-details.fly.dev/>.
 On x86_64 the model uses AVX2 kernels.
 
 ## Running it in a browser
