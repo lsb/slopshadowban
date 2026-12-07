@@ -1998,3 +1998,6 @@ response matters more than article speed, so: performance-1x (2 GB), `--threads 
 0.27 s, article 705 tokens at 19.9 ms/tok (13.7 on performance-2x). The idle time before
 suspend is "several minutes" and not configurable (fly.io docs: the proxy checks "every few
 minutes"); an app can instead exit on its own when idle.
+Measured: suspended about 7 minutes after the last request; the next request (a JSON document)
+had its first byte after 0.99 s, the one after it 0.29 s (so resuming adds ~0.7 s; the server's
+request counter carried on, so it was a resume, not a cold start).
