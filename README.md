@@ -7,6 +7,9 @@ It is built as a *tarpit*: a site for unwanted crawlers and scrapers that they c
 forever without reaching anything real. The same site also runs entirely inside a web
 browser, as a static website with no server at all.
 
+**See it running:** <https://relevant-details.fly.dev/> (any path works; the first request
+after a few idle minutes takes about a second longer while the machine wakes up).
+
 ![An article page about tide pools: a dark navigation bar, breadcrumbs, the title, an opening paragraph with links woven into it, and a "Related articles" card beside it](docs/screenshots/page-top.png)
 
 ## In brief
@@ -34,9 +37,11 @@ browser, as a static website with no server at all.
   WebAssembly) a page with a full article takes about 9 seconds.
 - **It is small.** The model is a single 104 MB file, included in the repository. The browser build adds 1.2 MB of
   WebAssembly (352 KB compressed) and a 23 KB stylesheet.
-- **It runs anywhere.** The server is one Rust binary aimed at a Raspberry Pi 5. The browser
+- **It runs anywhere.** The server is one Rust binary aimed at a Raspberry Pi 5, also packaged
+  as a container image and deployed on fly.io. The browser
   version is plain files for any static host, such as Amazon S3 or GitHub Pages.
-- **Status:** working. Speed on the Raspberry Pi 5 has not been measured yet.
+- **Status:** working, and deployed as a demo on fly.io. Speed on the Raspberry Pi 5 has not
+  been measured yet.
 
 ## Contents
 
@@ -212,6 +217,12 @@ Measured on an Apple M5 Max (laptop) unless noted.
 | JSON document or chart | under 1 ms (JSON), about 15 ms (PNG chart) | about 1 ms (JSON), about 40 ms (PNG chart) |
 | Model load | instant (memory-mapped) | 104 MB download once, then about 0.1 s from cache |
 
+On fly.io (one performance-1x machine: one dedicated AMD EPYC core, 1 thread): writing
+about 20 ms per token, first byte of a page about 0.3 s, a complete page about 15 s, a JSON
+document about 0.12 s and a PNG chart about 0.24 s (most of both is the topic check, which is
+slower on one thread), plus about 0.7 s for the first request after the machine has been
+suspended.
+
 The detailed measurements, including the experiments that did not work, are in
 [`RESEARCH_LOG.md`](RESEARCH_LOG.md).
 
@@ -219,13 +230,15 @@ The detailed measurements, including the experiments that did not work, are in
 
 | Path | Contents |
 |---|---|
-| `src/model.rs`, `src/linear.rs` | The model: forward pass, int8 kernels (ARM NEON and WebAssembly SIMD) |
+| `src/model.rs`, `src/linear.rs` | The model: forward pass, int8 kernels (ARM NEON, x86 AVX2 and WebAssembly SIMD) |
 | `src/slop.rs`, `src/htmlslop.rs` | Prompts, generation, page assembly, Markdown rendering, link weaving |
 | `src/jsonslop.rs`, `src/imgslop.rs` | JSON documents, charts and the logo |
 | `src/site.rs` | One request to one response; shared by the server and the browser build |
 | `src/bin/server.rs` | The HTTP server |
 | `src/bin/` (others) | Tools: `check` (against PyTorch), `convert` (model packing), `slopbench`, `walkbench`, `titlebench` (measurement) |
 | `web/` | The browser build: WebAssembly bindings, the page shell and worker, the static-site builder |
+| `Dockerfile`, `fly.toml` | The container image (server binary and model only) and the fly.io deployment |
+| `scripts/flybench.sh` | Speed and kernel tests on a fly.io machine, for choosing its size |
 | `reference/` | The PyTorch reference used to check the Rust implementation |
 | `RESEARCH_LOG.md` | Every experiment and measurement, in order |
 
